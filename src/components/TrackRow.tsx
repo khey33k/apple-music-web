@@ -103,7 +103,7 @@ export function TrackRow({
   };
 
   return (
-    <div className="relative rounded-lg overflow-hidden">
+    <div className={`relative rounded-lg ${swipeX !== 0 ? 'overflow-hidden' : ''}`}>
       {/* Swipe Right Backdrop: Lire ensuite (Purple/Indigo) */}
       {swipeX > 4 && (
         <div
@@ -153,17 +153,19 @@ export function TrackRow({
           transform: swipeX !== 0 ? `translate3d(${swipeX}px, 0, 0)` : undefined,
           transition: isSwiping ? 'none' : 'transform 260ms cubic-bezier(0.32, 0.72, 0, 1)',
         }}
-        className={`relative z-10 group flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors duration-150 active:scale-[0.985] select-none ${
+        className={`relative z-10 group flex items-center gap-3 px-2.5 md:px-3 py-2 rounded-lg cursor-pointer transition-colors duration-150 active:scale-[0.985] select-none ${
           isCurrent
             ? 'bg-[var(--am-accent-soft)]'
+            : swipeX !== 0
+            ? 'bg-[var(--am-bg)]'
             : zebra && index % 2 === 1
-            ? 'bg-[var(--am-bg)] hover:bg-[var(--am-bg-hover)]'
-            : 'bg-[var(--am-bg)] hover:bg-[var(--am-bg-hover)]'
+            ? 'bg-transparent md:bg-[var(--am-zebra)] hover:bg-[var(--am-bg-hover)]'
+            : 'bg-transparent hover:bg-[var(--am-bg-hover)]'
         }`}
       >
-        {/* Subtle Zebra Overlay preserving solid swipe backdrop */}
-        {!isCurrent && zebra && index % 2 === 1 && (
-          <span className="pointer-events-none absolute inset-0 rounded-lg bg-[var(--am-zebra)] -z-10" />
+        {/* Native iOS Hairline Divider between rows on mobile */}
+        {!isCurrent && swipeX === 0 && (
+          <span className="md:hidden pointer-events-none absolute bottom-0 left-[60px] right-2 h-px bg-[var(--am-border)] opacity-60" />
         )}
 
         {/* Index or Artwork */}

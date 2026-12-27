@@ -5,6 +5,7 @@ import { EQ_LABELS, EQ_PRESETS } from '../services/audioEngine';
 
 export function AudioSettingsModal() {
   const {
+    isIOS,
     audioSettings,
     updateAudioSettings,
     audioSettingsOpen,
@@ -69,6 +70,12 @@ export function AudioSettingsModal() {
         </div>
 
         <div className="p-5 space-y-6 overflow-y-auto am-scroll">
+          {isIOS && (
+            <div className="rounded-xl px-3.5 py-2.5 bg-emerald-500/12 border border-emerald-500/25 text-[12px] text-[var(--am-text-secondary)] leading-relaxed">
+              <strong className="text-emerald-400">Mode arrière-plan iPhone actif :</strong> l’audio utilise le lecteur natif iOS pour ne jamais couper hors de l’app ou écran verrouillé. Le volume se règle avec les boutons physiques de l’iPhone.
+            </div>
+          )}
+
           {/* Apple Music Mode Mixage (AutoMix DJ Dual-Deck) */}
           <section className="rounded-2xl p-4 bg-[var(--am-bg-subtle)] border border-[var(--am-border)] space-y-3.5">
             <div className="flex items-center justify-between gap-3">

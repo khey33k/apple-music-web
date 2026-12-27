@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Airplay,
   Check,
   ChevronDown,
   Heart,
@@ -17,6 +18,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Volume1,
   Volume2,
   VolumeX,
@@ -48,6 +50,8 @@ function parseLrc(lrc: string): LyricLine[] {
 
 export function NowPlayingOverlay() {
   const {
+    isIOS,
+    triggerAirPlay,
     nowPlayingOpen,
     setNowPlayingOpen,
     lyricsOpen,
@@ -78,6 +82,7 @@ export function NowPlayingOverlay() {
     toggleAutoMix,
     isMixingNow,
     mixingNextTrack,
+    setAudioSettingsOpen,
     sleepTimerEndsAt,
     sleepTimerEndOfTrack,
     sleepTimerRemainingSec,
@@ -683,31 +688,53 @@ export function NowPlayingOverlay() {
                   </button>
                 </div>
 
-                {/* Tactile Volume Scrubber */}
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    aria-label="Couper le son"
-                    className="text-white/55 active:scale-90 transition-transform shrink-0"
-                  >
-                    {effectiveVolume === 0 ? (
-                      <VolumeX className="w-4 h-4" />
-                    ) : (
-                      <Volume1 className="w-4 h-4" />
-                    )}
-                  </button>
-                  <div className="flex-1 min-w-0">
-                    <AppleScrubber
-                      value={effectiveVolume}
-                      max={1}
-                      onChange={setVolume}
-                      ariaLabel="Volume"
-                      compact
-                    />
+                {/* Volume Scrubber (Desktop/Android) OR Native iOS AirPlay + Hardware Volume Strip */}
+                {isIOS ? (
+                  <div className="flex items-center justify-between gap-2.5">
+                    <button
+                      type="button"
+                      onClick={triggerAirPlay}
+                      className="flex-1 flex items-center justify-center gap-2 py-2 px-3.5 rounded-full bg-white/12 active:bg-white/20 text-white/85 text-[12.5px] font-semibold transition-all active:scale-95 cursor-pointer"
+                    >
+                      <Airplay className="w-4 h-4" />
+                      <span>AirPlay / Sortie audio</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAudioSettingsOpen(true)}
+                      aria-label="Réglages audio"
+                      className="inline-flex items-center gap-1.5 py-2 px-3.5 rounded-full bg-white/12 active:bg-white/20 text-white/75 text-[12.5px] font-semibold transition-all active:scale-95 cursor-pointer shrink-0"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Audio</span>
+                    </button>
                   </div>
-                  <Volume2 className="w-4 h-4 text-white/55 shrink-0" />
-                </div>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      aria-label="Couper le son"
+                      className="text-white/55 active:scale-90 transition-transform shrink-0"
+                    >
+                      {effectiveVolume === 0 ? (
+                        <VolumeX className="w-4 h-4" />
+                      ) : (
+                        <Volume1 className="w-4 h-4" />
+                      )}
+                    </button>
+                    <div className="flex-1 min-w-0">
+                      <AppleScrubber
+                        value={effectiveVolume}
+                        max={1}
+                        onChange={setVolume}
+                        ariaLabel="Volume"
+                        compact
+                      />
+                    </div>
+                    <Volume2 className="w-4 h-4 text-white/55 shrink-0" />
+                  </div>
+                )}
               </div>
             </div>
           ) : (

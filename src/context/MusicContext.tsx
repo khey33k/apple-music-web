@@ -29,6 +29,7 @@ import {
 } from '../services/offlineCache';
 import {
   DualDeckAudioMixer,
+  isIOSDevice,
   loadAudioSettings,
   saveAudioSettings,
 } from '../services/audioEngine';
@@ -84,6 +85,8 @@ interface MusicContextValue {
   setMobileMenuOpen: (open: boolean) => void;
 
   // Audio Player State
+  isIOS: boolean;
+  triggerAirPlay: () => void;
   currentTrack: Track | null;
   isPlaying: boolean;
   isLoadingAudio: boolean;
@@ -1065,8 +1068,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ========================
-  // AUDIO PLAYER ENGINE (True Symmetrical Dual-Deck Swap for Zero-Stutter AutoMix DJ!)
+  // AUDIO PLAYER ENGINE (Native AVPlayer Background-Safe on iOS + Dual-Deck AutoMix DJ on Desktop/Android)
   // ========================
+  const isIOS = useMemo(() => isIOSDevice(), []);
   const SILENT_WAV_URI =
     'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -1076,6 +1080,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const mixerRef = useRef<DualDeckAudioMixer | null>(null);
   const standbyUnlockedRef = useRef<boolean>(false);
   const preloadedTrackIdRef = useRef<string | null>(null);
+  const preResolvedUrlsRef = useRef<Map<string, string>>(new Map());
   const crossfadeTriggeredRef = useRef<boolean>(false);
   const mixTimerRef = useRef<number | null>(null);
   const isMixingRef = useRef<boolean>(false);
@@ -1116,8 +1121,53 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const offlineIdsRef = useRef(offlineIds);
   offlineIdsRef.current = offlineIds;
 
-  // Unlock standby deck & Web Audio mixer inside a direct user tap so iOS Safari allows AutoMix
+  // Resolve an audio URL synchronously (uses pre-resolved offline blob cache, Telegram stream proxy, or direct audioUrl)
+  const resolveSyncAudioUrl = useCallback((track: Track): string | null => {
+    const cached = preResolvedUrlsRef.current.get(track.id);
+    if (cached) return cached;
+    if (track.source === 'telegram' && track.telegramFileId) {
+      return telegramTokenRef.current
+        ? buildTelegramStreamUrl(telegramTokenRef.current, track.telegramFileId)
+        : null;
+    }
+    return track.audioUrl || null;
+  }, []);
+
+  const updateMediaSessionMetadata = useCallback((track: Track) => {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title,
+        artist: track.artist,
+        album: track.album || '',
+        artwork: track.artworkUrl
+          ? [
+              { src: track.artworkUrl, sizes: '256x256' },
+              { src: track.artworkUrl, sizes: '512x512' },
+            ]
+          : [],
+      });
+    } catch {
+      // ignore invalid artwork
+    }
+  }, []);
+
+  const recordTrackPlayStats = useCallback((track: Track) => {
+    setHistory((prev) => [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 40));
+    setRecentlyPlayed((prev) => [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 30));
+    const primaryA = stripFeaturing(track.artist) || track.artist;
+    setListeningStats((prev) => ({
+      ...prev,
+      totalPlays: prev.totalPlays + 1,
+      trackPlays: { ...prev.trackPlays, [track.id]: (prev.trackPlays[track.id] || 0) + 1 },
+      artistPlays: { ...prev.artistPlays, [primaryA]: (prev.artistPlays[primaryA] || 0) + 1 },
+    }));
+  }, []);
+
+  // Unlock standby deck & Web Audio mixer on Desktop/Android.
+  // On iOS, NEVER touch deckB or AudioContext so iOS keeps native AVPlayer background audio alive!
   const unlockDualDecksForIOS = useCallback(() => {
+    if (isIOS) return;
     const [deckA, deckB] = decksRef.current;
     if (!deckA || !deckB) return;
 
@@ -1143,10 +1193,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (mixerRef.current?.isAttached()) {
       mixerRef.current.resume();
     }
-  }, []);
+  }, [isIOS]);
 
-  // Apply Web Audio 5-Band EQ & Dual-Deck Mixer whenever settings change
+  // Apply Web Audio 5-Band EQ & Dual-Deck Mixer on Desktop/Android only.
+  // IMPORTANT: On iOS Safari/PWA, AudioContext.createMediaElementSource() causes iOS to cut sound
+  // immediately when leaving the app or locking the screen, so we keep pure native <audio> on iOS.
   useEffect(() => {
+    if (isIOS) return;
     const [deckA, deckB] = decksRef.current;
     if (!deckA || !deckB) return;
     const needsMixer =
@@ -1174,7 +1227,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     } else if (mixerRef.current?.isAttached()) {
       mixerRef.current.applyBands([0, 0, 0, 0, 0]);
     }
-  }, [audioSettings.eqPreset, audioSettings.eqBands, audioSettings.autoMix, audioSettings.crossfadeSeconds, currentTrack?.id]);
+  }, [isIOS, audioSettings.eqPreset, audioSettings.eqBands, audioSettings.autoMix, audioSettings.crossfadeSeconds, currentTrack?.id]);
 
   // Accumulate Replay listening seconds cleanly while playing
   useEffect(() => {
@@ -1285,17 +1338,81 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(interval);
   }, [sleepTimerEndsAt, cancelActiveMix, showToast]);
 
-  // Initialize Symmetrical Dual Decks (Deck A & Deck B) for Zero-Stutter AutoMix DJ
-  useEffect(() => {
-    const deckA = new Audio();
-    deckA.preload = 'auto';
-    deckA.crossOrigin = 'anonymous';
-    deckA.volume = volume;
+  // Synchronously switch and play a track on the active native <audio> element.
+  // Crucial on iOS Safari/PWA: calling el.src = url; el.play() synchronously inside
+  // `ended` / Lock Screen `nexttrack` / `previoustrack` preserves the iOS background audio session!
+  const lastTrackIdRef = useRef<string | null>(null);
+  const startTrackSynchronously = useCallback(
+    (el: HTMLAudioElement, target: Track, nextIdx: number, seekStartSec = 0): boolean => {
+      const syncUrl = resolveSyncAudioUrl(target);
+      if (!syncUrl) return false;
 
-    const deckB = new Audio();
-    deckB.preload = 'auto';
-    deckB.crossOrigin = 'anonymous';
-    deckB.volume = 0;
+      cancelActiveMix();
+      lastTrackIdRef.current = target.id;
+      preloadedTrackIdRef.current = null;
+      crossfadeTriggeredRef.current = false;
+      delete el.dataset.fallbackTried;
+
+      if (!isIOS) {
+        el.crossOrigin = target.source === 'itunes' ? null : 'anonymous';
+        el.volume = isMutedRef.current ? 0 : volumeRef.current;
+      }
+
+      el.src = syncUrl;
+      el.load();
+
+      if (seekStartSec > 0) {
+        const applyStartSeek = () => {
+          el.removeEventListener('loadedmetadata', applyStartSeek);
+          try {
+            if (Number.isFinite(el.duration) && el.duration > seekStartSec + 10) {
+              el.currentTime = seekStartSec;
+            }
+          } catch {
+            // ignore
+          }
+        };
+        el.addEventListener('loadedmetadata', applyStartSeek);
+      }
+
+      el.play().catch(() => {
+        setIsPlaying(false);
+        setIsLoadingAudio(false);
+      });
+
+      setQueueIndex(nextIdx);
+      setCurrentTime(seekStartSec);
+      setDuration(target.duration || 0);
+      setIsLoadingAudio(true);
+      updateMediaSessionMetadata(target);
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'playing';
+      }
+      recordTrackPlayStats(target);
+      return true;
+    },
+    [isIOS, resolveSyncAudioUrl, cancelActiveMix, updateMediaSessionMetadata, recordTrackPlayStats]
+  );
+
+  // Initialize Symmetrical Dual Decks (DOM-mounted for rock-solid iOS background playback!)
+  useEffect(() => {
+    const createDeck = (initialVol: number): HTMLAudioElement => {
+      const el = document.createElement('audio');
+      el.preload = 'auto';
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.setAttribute('x-webkit-airplay', 'allow');
+      el.style.display = 'none';
+      if (!isIOS) {
+        el.crossOrigin = 'anonymous';
+        el.volume = initialVol;
+      }
+      document.body.appendChild(el);
+      return el;
+    };
+
+    const deckA = createDeck(volume);
+    const deckB = createDeck(0);
 
     decksRef.current = [deckA, deckB];
     activeDeckIdxRef.current = 0;
@@ -1319,7 +1436,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const advanceToNext = (el: HTMLAudioElement) => {
+    const advanceToNext = (el: HTMLAudioElement, seekStartSec = 0) => {
       if (sleepEndOfTrackRef.current) {
         sleepEndOfTrackRef.current = false;
         setSleepTimerEndOfTrack(false);
@@ -1336,29 +1453,48 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (q.length === 0) return;
+
+      let nextIdx = -1;
       if (shuffleRef.current && q.length > 1) {
-        let nextIdx = idx;
+        nextIdx = idx;
         while (nextIdx === idx) {
           nextIdx = Math.floor(Math.random() * q.length);
         }
-        setQueueIndex(nextIdx);
-        return;
-      }
-      if (idx + 1 < q.length) {
-        setQueueIndex(idx + 1);
+      } else if (idx + 1 < q.length) {
+        nextIdx = idx + 1;
       } else if (repeatRef.current === 'all') {
-        setQueueIndex(0);
+        nextIdx = 0;
+      }
+
+      if (nextIdx >= 0 && q[nextIdx]) {
+        const started = startTrackSynchronously(el, q[nextIdx], nextIdx, seekStartSec);
+        if (!started) {
+          setQueueIndex(nextIdx);
+        }
       } else {
         setIsPlaying(false);
       }
     };
 
     const preloadNextTrack = async (nextT: Track) => {
+      if (preloadedTrackIdRef.current === nextT.id || isMixingRef.current) return;
+      preloadedTrackIdRef.current = nextT.id;
+
+      // Always cache offline blob URL in memory so synchronous background track-advance works on iOS too!
+      if (offlineIdsRef.current.has(nextT.id)) {
+        const blobUrl = await getOfflineAudioUrl(nextT.id);
+        if (blobUrl) {
+          preResolvedUrlsRef.current.set(nextT.id, blobUrl);
+        }
+      }
+
+      // On iOS, do NOT touch deckB (keep 100% single native <audio> session for uninterrupted background audio!)
+      if (isIOS) return;
+
       const standbyIdx: 0 | 1 = activeDeckIdxRef.current === 0 ? 1 : 0;
       const standby = decksRef.current[standbyIdx];
-      if (!standby || preloadedTrackIdRef.current === nextT.id || isMixingRef.current) return;
+      if (!standby) return;
 
-      preloadedTrackIdRef.current = nextT.id;
       standby.crossOrigin = nextT.source === 'itunes' ? null : 'anonymous';
       standby.muted = false;
       if (mixerRef.current?.isAttached()) {
@@ -1369,12 +1505,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         standby.volume = 0;
       }
 
-      if (offlineIdsRef.current.has(nextT.id)) {
-        const blobUrl = await getOfflineAudioUrl(nextT.id);
-        if (blobUrl && preloadedTrackIdRef.current === nextT.id) {
-          standby.src = blobUrl;
-          standby.load();
-        }
+      const cachedOffline = preResolvedUrlsRef.current.get(nextT.id);
+      if (cachedOffline && preloadedTrackIdRef.current === nextT.id) {
+        standby.src = cachedOffline;
+        standby.load();
       } else if (nextT.source === 'telegram' && nextT.telegramFileId && telegramTokenRef.current) {
         standby.src = buildTelegramStreamUrl(telegramTokenRef.current, nextT.telegramFileId);
         standby.load();
@@ -1385,16 +1519,15 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     };
 
     const startDualDeckAutoMix = (target: { track: Track; index: number }, mixSec: number) => {
+      if (isIOS) return;
       const outgoingIdx = activeDeckIdxRef.current;
       const incomingIdx: 0 | 1 = outgoingIdx === 0 ? 1 : 0;
       const outgoing = decksRef.current[outgoingIdx];
       const incoming = decksRef.current[incomingIdx];
 
       if (!outgoing || !incoming || !incoming.src || isMixingRef.current) return;
-      // Wait until incoming deck has buffered enough audio frames to start cleanly
       if (incoming.readyState < 2) return;
 
-      // Ensure Web Audio Dual-Deck mixer is attached for smooth GainNode fades (works on iPhone Safari!)
       if (target.track.source !== 'itunes') {
         if (!mixerRef.current) mixerRef.current = new DualDeckAudioMixer();
         const attached = mixerRef.current.attachDecks(
@@ -1543,24 +1676,36 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           preloadNextTrack(target.track);
         }
 
-        // 2. Mode Mixage (Apple Music AutoMix Dual-Deck DJ Blend) — skip if stopping at end of track
+        // 2. Mode Mixage (AutoMix):
+        // - On Desktop/Android: full Dual-Deck Web Audio DJ crossfade + bass sweep
+        // - On iOS: background-safe seamless cue transition (skips dead outro/intro silence on native <audio> without AudioContext!)
         if (
           !sleepEndOfTrackRef.current &&
           settings.autoMix &&
           target &&
           target.track.id !== queueRef.current[queueIndexRef.current]?.id &&
-          dur > settings.autoMixSeconds + 5 &&
-          dur - pos <= settings.autoMixSeconds &&
-          dur - pos > 1.0 &&
           !isMixingRef.current
         ) {
-          startDualDeckAutoMix(target, settings.autoMixSeconds);
-          return;
+          if (isIOS) {
+            if (dur > 30 && dur - pos <= 2.2 && dur - pos > 0.2 && !crossfadeTriggeredRef.current) {
+              crossfadeTriggeredRef.current = true;
+              const skipSec = settings.autoMixSkipIntro && target.track.duration > 45 ? 2.5 : 0;
+              advanceToNext(el, skipSec);
+              return;
+            }
+          } else if (
+            dur > settings.autoMixSeconds + 5 &&
+            dur - pos <= settings.autoMixSeconds &&
+            dur - pos > 1.0
+          ) {
+            startDualDeckAutoMix(target, settings.autoMixSeconds);
+            return;
+          }
         }
 
-        // 3. Standard Crossfade ramp-out when AutoMix is off
+        // 3. Standard Crossfade ramp-out when AutoMix is off (Desktop/Android)
         const cf = settings.crossfadeSeconds;
-        if (!settings.autoMix && cf > 0 && dur > cf + 4 && !crossfadeTriggeredRef.current) {
+        if (!isIOS && !settings.autoMix && cf > 0 && dur > cf + 4 && !crossfadeTriggeredRef.current) {
           const remaining = dur - pos;
           const baseVol = isMutedRef.current ? 0 : volumeRef.current;
           if (remaining <= cf && remaining > 0.35) {
@@ -1676,14 +1821,15 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       deckA.src = '';
       deckB.pause();
       deckB.src = '';
+      deckA.remove();
+      deckB.remove();
       mixerRef.current?.dispose();
       unbindA();
       unbindB();
     };
-  }, [getUpcomingTarget, cancelActiveMix, showToast]);
+  }, [isIOS, getUpcomingTarget, cancelActiveMix, startTrackSynchronously, showToast]);
 
   // Load & auto-play when currentTrack changes
-  const lastTrackIdRef = useRef<string | null>(null);
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
@@ -1698,10 +1844,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setIsLoadingAudio(true);
 
     delete audio.dataset.fallbackTried;
-    audio.volume = isMutedRef.current ? 0 : volumeRef.current;
-
-    // Only set crossOrigin="anonymous" for CORS-safe full tracks (keeps iTunes previews compatible too!)
-    audio.crossOrigin = currentTrack.source === 'itunes' ? null : 'anonymous';
+    if (!isIOS) {
+      audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+      // Only set crossOrigin="anonymous" for CORS-safe full tracks (keeps iTunes previews compatible too!)
+      audio.crossOrigin = currentTrack.source === 'itunes' ? null : 'anonymous';
+    }
 
     const playResolvedUrl = (srcUrl: string) => {
       const [deckA, deckB] = decksRef.current;
@@ -1710,6 +1857,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
       audio.src = srcUrl;
       const needsMixer =
+        !isIOS &&
         (audioSettingsRef.current.eqPreset !== 'off' ||
           audioSettingsRef.current.autoMix ||
           audioSettingsRef.current.crossfadeSeconds > 0) &&
@@ -1733,9 +1881,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Smooth Crossfade fade-in when Crossfade is enabled (and not AutoMix)
+      // Smooth Crossfade fade-in when Crossfade is enabled (Desktop/Android)
       const cf = audioSettingsRef.current.crossfadeSeconds;
-      if (!audioSettingsRef.current.autoMix && cf > 0 && !isMutedRef.current) {
+      if (!isIOS && !audioSettingsRef.current.autoMix && cf > 0 && !isMutedRef.current) {
         const targetVol = volumeRef.current;
         if (mixerRef.current?.isAttached()) {
           mixerRef.current.setDeckGain(activeIdx, 0.15, 0.03);
@@ -1761,16 +1909,22 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
     // Priority 1: Offline cached audio (0ms instant start, works in Airplane mode!)
     if (offlineIdsRef.current.has(currentTrack.id)) {
-      getOfflineAudioUrl(currentTrack.id).then((offlineUrl) => {
-        if (lastTrackIdRef.current !== currentTrack.id) return;
-        if (offlineUrl) {
-          playResolvedUrl(offlineUrl);
-        } else if (currentTrack.source === 'telegram' && currentTrack.telegramFileId && telegramConfig.token) {
-          playResolvedUrl(buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId));
-        } else if (currentTrack.audioUrl) {
-          playResolvedUrl(currentTrack.audioUrl);
-        }
-      });
+      const cached = preResolvedUrlsRef.current.get(currentTrack.id);
+      if (cached) {
+        playResolvedUrl(cached);
+      } else {
+        getOfflineAudioUrl(currentTrack.id).then((offlineUrl) => {
+          if (offlineUrl) preResolvedUrlsRef.current.set(currentTrack.id, offlineUrl);
+          if (lastTrackIdRef.current !== currentTrack.id) return;
+          if (offlineUrl) {
+            playResolvedUrl(offlineUrl);
+          } else if (currentTrack.source === 'telegram' && currentTrack.telegramFileId && telegramConfig.token) {
+            playResolvedUrl(buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId));
+          } else if (currentTrack.audioUrl) {
+            playResolvedUrl(currentTrack.audioUrl);
+          }
+        });
+      }
     } else if (currentTrack.source === 'telegram' && currentTrack.telegramFileId) {
       if (!telegramConfig.token) {
         setIsLoadingAudio(false);
@@ -1785,48 +1939,48 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Record in history, recently played & Replay listening stats
-    setHistory((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 40));
-    setRecentlyPlayed((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 30));
-
-    const primaryArtist = stripFeaturing(currentTrack.artist) || currentTrack.artist;
-    setListeningStats((prev) => ({
-      ...prev,
-      totalPlays: prev.totalPlays + 1,
-      trackPlays: {
-        ...prev.trackPlays,
-        [currentTrack.id]: (prev.trackPlays[currentTrack.id] || 0) + 1,
-      },
-      artistPlays: {
-        ...prev.artistPlays,
-        [primaryArtist]: (prev.artistPlays[primaryArtist] || 0) + 1,
-      },
-    }));
+    recordTrackPlayStats(currentTrack);
 
     // Update browser/iOS Lock Screen Media Session
-    if ('mediaSession' in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album,
-        artwork: currentTrack.artworkUrl
-          ? [
-              { src: currentTrack.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
-              { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
-            ]
-          : [],
+    updateMediaSessionMetadata(currentTrack);
+  }, [isIOS, currentTrack, telegramConfig.token, showToast, recordTrackPlayStats, updateMediaSessionMetadata]);
+
+  // Proactively pre-resolve upcoming offline track URL into RAM so iOS background `ended` advances synchronously
+  useEffect(() => {
+    const upcoming = getUpcomingTarget(queue, queueIndex);
+    if (!upcoming) return;
+    if (offlineIds.has(upcoming.track.id) && !preResolvedUrlsRef.current.has(upcoming.track.id)) {
+      getOfflineAudioUrl(upcoming.track.id).then((url) => {
+        if (url) preResolvedUrlsRef.current.set(upcoming.track.id, url);
       });
     }
-  }, [currentTrack, telegramConfig.token, showToast]);
+  }, [queue, queueIndex, offlineIds, getUpcomingTarget]);
 
-  // Sync volume (controls Web Audio masterGain when attached, or HTMLAudioElement volume directly)
+  // Sync volume (controls Web Audio masterGain when attached, or HTMLAudioElement volume on Desktop/Android)
   useEffect(() => {
+    if (isIOS) return; // On iOS, hardware volume buttons control system volume directly
     const eff = isMuted ? 0 : volume;
     if (mixerRef.current?.isAttached()) {
       mixerRef.current.setMasterVolume(eff);
     } else if (audioRef.current) {
       audioRef.current.volume = eff;
     }
-  }, [volume, isMuted]);
+  }, [isIOS, volume, isMuted]);
+
+  const triggerAirPlay = useCallback(() => {
+    const audio = audioRef.current as
+      | (HTMLAudioElement & { webkitShowPlaybackTargetPicker?: () => void })
+      | null;
+    if (audio && typeof audio.webkitShowPlaybackTargetPicker === 'function') {
+      try {
+        audio.webkitShowPlaybackTargetPicker();
+        return;
+      } catch {
+        // fallback toast
+      }
+    }
+    showToast('Utilisez le Centre de contrôle iOS pour choisir la sortie audio / AirPlay.');
+  }, [showToast]);
 
   const playTrack = useCallback((track: Track, contextQueue?: Track[]) => {
     unlockDualDecksForIOS();
@@ -1898,24 +2052,33 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [currentTrack, telegramConfig.token, showToast, unlockDualDecksForIOS]);
 
   const nextTrack = useCallback(() => {
-    if (queue.length === 0) return;
-    if (shuffle && queue.length > 1) {
-      let nextIdx = queueIndex;
-      while (nextIdx === queueIndex) {
-        nextIdx = Math.floor(Math.random() * queue.length);
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    if (q.length === 0) return;
+
+    let nextIdx = -1;
+    if (shuffleRef.current && q.length > 1) {
+      nextIdx = idx;
+      while (nextIdx === idx) {
+        nextIdx = Math.floor(Math.random() * q.length);
+      }
+    } else if (idx + 1 < q.length) {
+      nextIdx = idx + 1;
+    } else if (repeatRef.current === 'all') {
+      nextIdx = 0;
+    }
+
+    if (nextIdx >= 0 && q[nextIdx]) {
+      const el = audioRef.current;
+      if (el && startTrackSynchronously(el, q[nextIdx], nextIdx)) {
+        return;
       }
       setQueueIndex(nextIdx);
-      return;
-    }
-    if (queueIndex + 1 < queue.length) {
-      setQueueIndex(queueIndex + 1);
-    } else if (repeat === 'all') {
-      setQueueIndex(0);
     } else if (audioRef.current) {
       audioRef.current.currentTime = 0;
       audioRef.current.pause();
     }
-  }, [queue.length, queueIndex, shuffle, repeat]);
+  }, [startTrackSynchronously]);
 
   const prevTrack = useCallback(() => {
     const audio = audioRef.current;
@@ -1925,14 +2088,24 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       audio.currentTime = 0;
       return;
     }
-    if (queueIndex > 0) {
-      setQueueIndex(queueIndex - 1);
-    } else if (repeat === 'all' && queue.length > 0) {
-      setQueueIndex(queue.length - 1);
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    let prevIdx = -1;
+    if (idx > 0) {
+      prevIdx = idx - 1;
+    } else if (repeatRef.current === 'all' && q.length > 0) {
+      prevIdx = q.length - 1;
+    }
+
+    if (prevIdx >= 0 && q[prevIdx]) {
+      if (startTrackSynchronously(audio, q[prevIdx], prevIdx)) {
+        return;
+      }
+      setQueueIndex(prevIdx);
     } else {
       audio.currentTime = 0;
     }
-  }, [queueIndex, queue.length, repeat]);
+  }, [startTrackSynchronously]);
 
   const seekTo = useCallback(
     (time: number) => {
@@ -2027,11 +2200,21 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     showToast("File d'attente effacée");
   }, [queueIndex, showToast]);
 
-  // Wire up full iOS Lock Screen & AirPods MediaSession handlers (including seekto/seekforward/seekbackward)
+  // Wire up full iOS Lock Screen & AirPods MediaSession handlers (explicit play/pause + sync next/prev)
   useEffect(() => {
     if ('mediaSession' in navigator) {
-      navigator.mediaSession.setActionHandler('play', togglePlay);
-      navigator.mediaSession.setActionHandler('pause', togglePlay);
+      navigator.mediaSession.setActionHandler('play', () => {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.play().catch(() => {});
+        }
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.pause();
+        }
+      });
       navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
       navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
       try {
@@ -2050,7 +2233,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         // ignore unsupported seek handlers
       }
     }
-  }, [togglePlay, prevTrack, nextTrack, seekTo]);
+  }, [prevTrack, nextTrack, seekTo]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2105,6 +2288,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setMobileDockCollapsed,
     mobileScrollPastHeader,
     setMobileScrollPastHeader,
+    isIOS,
+    triggerAirPlay,
     currentTrack,
     isPlaying,
     isLoadingAudio,

@@ -2,6 +2,22 @@ import type { AudioSettings, EqPresetId } from '../types/music';
 
 const AUDIO_SETTINGS_KEY = 'am_audio_settings_v1';
 
+/**
+ * Detects iPhone / iPad / iPod (including iPadOS desktop UA).
+ * On iOS WebKit, attaching AudioContext.createMediaElementSource() hijacks audio output
+ * away from iOS's native AVPlayer pipeline, causing iOS to hard-cut sound whenever the
+ * user switches apps or locks the screen. Keeping native <audio> on iOS guarantees
+ * uninterrupted background & Lock Screen playback.
+ */
+export function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
 export const EQ_FREQUENCIES = [60, 230, 910, 3600, 14000] as const;
 export const EQ_LABELS = ['60 Hz', '230 Hz', '910 Hz', '3.6 kHz', '14 kHz'] as const;
 

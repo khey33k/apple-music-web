@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDownCircle,
   Check,
@@ -27,7 +28,13 @@ interface TrackMenuProps {
 export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps) {
   const [open, setOpen] = useState(false);
   const [showPlaylists, setShowPlaylists] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; openUp: boolean }>({
+    top: 0,
+    left: 0,
+    openUp: false,
+  });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   const {
     favoriteIds,
@@ -50,16 +57,56 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
     navigate,
   } = useMusic();
 
+  const updatePosition = () => {
+    const rect = btnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuWidth = 232;
+    const estHeight = 330;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.max(12, Math.min(vw - menuWidth - 12, rect.right - menuWidth));
+    const spaceBelow = vh - rect.bottom;
+    const openUp = spaceBelow < estHeight && rect.top > spaceBelow;
+    const top = openUp ? Math.max(12, rect.top - 8) : Math.min(vh - 12, rect.bottom + 6);
+    setCoords({ top, left, openUp });
+  };
+
   useEffect(() => {
     if (!open) return;
-    const onOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+    updatePosition();
+
+    const onOutside = (e: Event) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !btnRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
         setOpen(false);
         setShowPlaylists(false);
       }
     };
-    document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
+    const onScroll = () => {
+      setOpen(false);
+      setShowPlaylists(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setShowPlaylists(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', onOutside, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open]);
 
   const isFav = favoriteIds.has(track.id);
@@ -68,26 +115,37 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
   const isDownloading = downloadingIds.has(track.id);
 
   return (
-    <div className="relative" ref={menuRef} onClick={(e) => e.stopPropagation()}>
+    <div className="relative" onClick={(e) => e.stopPropagation()}>
       <button
+        ref={btnRef}
         type="button"
         onClick={() => {
+          if (!open) updatePosition();
           setOpen((v) => !v);
           setShowPlaylists(false);
         }}
         title="Plus d'options"
-        className={`flex items-center justify-center rounded-full transition-colors ${
+        className={`flex items-center justify-center rounded-full transition-colors cursor-pointer ${
           compact ? 'w-7 h-7' : 'w-8 h-8'
         } hover:bg-[var(--am-bg-active)] text-[var(--am-accent)]`}
       >
         <MoreHorizontal className="w-4 h-4" />
       </button>
 
-      {open && (
-        <div
-          className="am-glass-popover absolute right-0 top-full mt-1.5 z-50 w-56 rounded-xl py-1.5 text-[13px] select-none"
-          style={{ color: 'var(--am-text)' }}
-        >
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: `${coords.top}px`,
+              left: `${coords.left}px`,
+              transform: coords.openUp ? 'translateY(-100%)' : undefined,
+              color: 'var(--am-text)',
+            }}
+            className="am-glass-popover am-fade-scale z-[100] w-[232px] max-h-[75vh] overflow-y-auto rounded-2xl py-1.5 text-[13px] select-none shadow-2xl"
+          >
           <button
             type="button"
             onClick={() => {
@@ -284,8 +342,9 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
               </button>
             </>
           )}
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
