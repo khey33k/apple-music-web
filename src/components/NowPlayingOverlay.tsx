@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Heart,
+  Infinity as InfinityIcon,
   ListMusic,
   Loader2,
   MessageSquareQuote,
@@ -68,6 +69,10 @@ export function NowPlayingOverlay() {
     toggleFavorite,
     playQueue,
     navigate,
+    audioSettings,
+    toggleAutoMix,
+    isMixingNow,
+    mixingNextTrack,
   } = useMusic();
 
   // Smooth mount/unmount lifecycle so open/close glides with iOS spring physics
@@ -402,10 +407,11 @@ export function NowPlayingOverlay() {
 
           {mobileMode === 'player' ? (
             <div key="mobile-player" className="am-fade-scale flex-1 flex flex-col justify-between min-h-0">
-              {/* Center Artwork (Apple Music spring scale on play/pause) */}
-              <div className="flex-1 flex items-center justify-center py-2">
+              {/* Center Artwork (Apple Music spring scale on play/pause + track-change animation) */}
+              <div className="flex-1 flex flex-col items-center justify-center py-2 gap-3">
                 <div
-                  className={`w-full max-w-[320px] aspect-square rounded-[14px] overflow-hidden am-ios-spring transition-all duration-500 ${
+                  key={currentTrack.id}
+                  className={`am-art-switch w-full max-w-[320px] aspect-square rounded-[14px] overflow-hidden am-ios-spring transition-all duration-500 ${
                     isPlaying
                       ? 'scale-100 shadow-[0_24px_60px_rgba(0,0,0,0.45)]'
                       : 'scale-[0.86] shadow-[0_12px_28px_rgba(0,0,0,0.35)]'
@@ -417,6 +423,21 @@ export function NowPlayingOverlay() {
                     className="w-full h-full object-cover"
                   />
                 </div>
+
+                {/* Live DJ AutoMix Blend Pill */}
+                {isMixingNow && mixingNextTrack && (
+                  <div
+                    className="am-mix-glow am-fade-scale inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-[12px] font-bold text-white"
+                    style={{
+                      background: 'linear-gradient(90deg, #FA2D48 0%, #BF5AF2 100%)',
+                    }}
+                  >
+                    <InfinityIcon className="w-3.5 h-3.5 animate-pulse" />
+                    <span className="truncate max-w-[230px]">
+                      Mixage → {mixingNextTrack.title}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Bottom Controls Cluster */}
@@ -598,7 +619,7 @@ export function NowPlayingOverlay() {
             </div>
           )}
 
-          {/* Exact iOS Bottom 3-Button Action Row (Lyrics • Repeat • Queue+Shuffle) */}
+          {/* Exact iOS Bottom Action Row (Lyrics • AutoMix DJ • Repeat • Queue+Shuffle) */}
           <div className="pt-2 flex items-center justify-around">
             <button
               type="button"
@@ -611,6 +632,26 @@ export function NowPlayingOverlay() {
               }`}
             >
               <MessageSquareQuote className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleAutoMix}
+              aria-label="Mode Mixage (AutoMix)"
+              title={audioSettings.autoMix ? 'Mode Mixage activé' : 'Activer le Mode Mixage'}
+              className={`px-3.5 h-10 rounded-full flex items-center gap-1.5 text-[12px] font-bold transition-all duration-200 active:scale-90 cursor-pointer ${
+                audioSettings.autoMix
+                  ? 'text-white shadow-md am-mix-glow'
+                  : 'bg-white/12 text-white/80'
+              }`}
+              style={
+                audioSettings.autoMix
+                  ? { background: 'linear-gradient(90deg, #FA2D48 0%, #BF5AF2 100%)' }
+                  : undefined
+              }
+            >
+              <InfinityIcon className="w-4 h-4" />
+              <span>Mixage</span>
             </button>
 
             <button
@@ -662,6 +703,23 @@ export function NowPlayingOverlay() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onClick={toggleAutoMix}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-all active:scale-95 cursor-pointer ${
+                  audioSettings.autoMix
+                    ? 'text-white shadow-sm am-mix-glow'
+                    : 'bg-white/12 text-white/85 hover:bg-white/20'
+                }`}
+                style={
+                  audioSettings.autoMix
+                    ? { background: 'linear-gradient(90deg, #FA2D48 0%, #BF5AF2 100%)' }
+                    : undefined
+                }
+              >
+                <InfinityIcon className="w-4 h-4" />
+                Mode Mixage
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setRightPanel('lyrics');
                   setLyricsOpen(true);
@@ -697,7 +755,8 @@ export function NowPlayingOverlay() {
           <div className="flex-1 overflow-hidden px-14 pb-8 pt-2 grid grid-cols-12 gap-10 items-center max-w-[1380px] w-full mx-auto">
             <div className="col-span-5 flex flex-col items-center max-w-[420px] w-full mx-auto">
               <div
-                className={`w-full max-w-[360px] aspect-square rounded-[18px] overflow-hidden am-ios-spring transition-all duration-500 ${
+                key={currentTrack.id}
+                className={`am-art-switch w-full max-w-[360px] aspect-square rounded-[18px] overflow-hidden am-ios-spring transition-all duration-500 ${
                   isPlaying
                     ? 'scale-100 shadow-[0_28px_70px_rgba(0,0,0,0.55)]'
                     : 'scale-[0.88] shadow-[0_14px_34px_rgba(0,0,0,0.4)]'
@@ -705,6 +764,18 @@ export function NowPlayingOverlay() {
               >
                 <img src={hdArtwork} alt={currentTrack.title} className="w-full h-full object-cover" />
               </div>
+
+              {isMixingNow && mixingNextTrack && (
+                <div
+                  className="am-mix-glow am-fade-scale mt-4 inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-[12px] font-bold text-white"
+                  style={{
+                    background: 'linear-gradient(90deg, #FA2D48 0%, #BF5AF2 100%)',
+                  }}
+                >
+                  <InfinityIcon className="w-3.5 h-3.5 animate-pulse" />
+                  <span>Mixage → {mixingNextTrack.title}</span>
+                </div>
+              )}
 
               <div className="w-full mt-7 flex items-center justify-between gap-3">
                 <div className="min-w-0">

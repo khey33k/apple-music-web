@@ -125,6 +125,9 @@ export type EqPresetId = 'off' | 'bass' | 'hiphop' | 'electronic' | 'vocal' | 'a
 
 export interface AudioSettings {
   crossfadeSeconds: number; // 0 = off, 1..10
+  autoMix: boolean; // Apple Music iOS 26 Mode Mixage (DJ Dual-Deck Blend)
+  autoMixSeconds: number; // 4..12s DJ blend window
+  autoMixSkipIntro: boolean; // Smartly skip silent/slow intros on incoming track
   eqPreset: EqPresetId;
   /** 5 bands in dB (-12 to +12): 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz */
   eqBands: [number, number, number, number, number];

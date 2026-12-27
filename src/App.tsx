@@ -27,19 +27,79 @@ import { AudioSettingsModal } from './components/AudioSettingsModal';
 
 const ROOT_MOBILE_SECTIONS = new Set(['home', 'radio', 'library_hub', 'search']);
 
+const SECTION_TITLES: Record<string, string> = {
+  home: 'Accueil',
+  browse: 'Nouveau',
+  radio: 'Radio',
+  search: 'Rechercher',
+  library_hub: 'Bibliothèque',
+  replay: 'Replay',
+  recent: 'Ajouts récents',
+  artists: 'Artistes',
+  albums: 'Albums',
+  songs: 'Morceaux',
+  favorites: 'Favoris',
+  local: 'Fichiers locaux',
+  telegram: 'Bot Telegram',
+  server: 'Serveur Musical',
+  playlist: 'Playlist',
+  album_detail: 'Album',
+  artist_detail: 'Artiste',
+};
+
 function AppShell() {
-  const { nav, goBack, canGoBack, navigate, handleImportFiles, toastMessage, nowPlayingOpen } =
-    useMusic();
+  const {
+    nav,
+    goBack,
+    canGoBack,
+    navigate,
+    handleImportFiles,
+    toastMessage,
+    nowPlayingOpen,
+    setMobileDockCollapsed,
+    mobileScrollPastHeader,
+    setMobileScrollPastHeader,
+  } = useMusic();
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  const lastScrollTopRef = useRef(0);
 
   const viewKey = `${nav.section}:${nav.playlistId || ''}:${nav.albumId || ''}:${nav.artistName || ''}`;
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
-  }, [viewKey]);
+    lastScrollTopRef.current = 0;
+    setMobileDockCollapsed(false);
+    setMobileScrollPastHeader(false);
+  }, [viewKey, setMobileDockCollapsed, setMobileScrollPastHeader]);
+
+  const handleMainScroll = (e: React.UIEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    const top = el.scrollTop;
+    const delta = top - lastScrollTopRef.current;
+
+    // Compact sticky mobile header fades in smoothly once scrolled past large title
+    setMobileScrollPastHeader(top > 48);
+
+    // iOS 26 Liquid Glass dock collapses cleanly on scroll down, re-expands on scroll up or top
+    if (top <= 28) {
+      setMobileDockCollapsed(false);
+    } else if (delta > 16 && top > 52) {
+      setMobileDockCollapsed(true);
+    } else if (delta < -14) {
+      setMobileDockCollapsed(false);
+    }
+
+    lastScrollTopRef.current = top;
+  };
 
   const showMobileBackBar = !ROOT_MOBILE_SECTIONS.has(nav.section);
+  const mobileTitle =
+    nav.section === 'album_detail' && nav.albumPreview?.title
+      ? nav.albumPreview.title
+      : nav.section === 'artist_detail' && nav.artistName
+      ? nav.artistName
+      : SECTION_TITLES[nav.section] || 'Musique';
 
   const renderMainView = () => {
     switch (nav.section) {
@@ -122,27 +182,52 @@ function AppShell() {
           {/* Authentic macOS Apple Music Top Transport + LCD Bar (Desktop/Tablet >= md) */}
           <TopPlayerBar />
 
-          {/* Native iOS Top Safe-Area + Back Bar on Mobile Sub-Pages (< md) */}
+          {/* Native iOS Top Safe-Area + Smooth Collapsing Sticky Glass Header (< md) */}
           <div
-            className="md:hidden shrink-0 bg-[var(--am-bg)]"
+            className={`md:hidden shrink-0 transition-colors duration-250 z-20 ${
+              mobileScrollPastHeader
+                ? 'am-glass-topbar border-b border-[var(--am-border)]'
+                : 'bg-[var(--am-bg)] border-b border-transparent'
+            }`}
             style={{ paddingTop: 'env(safe-area-inset-top)' }}
           >
-            {showMobileBackBar && (
-              <div className="px-3 pt-2 pb-1 flex items-center">
-                <button
-                  type="button"
-                  onClick={() => (canGoBack ? goBack() : navigate({ section: 'library_hub' }))}
-                  className="inline-flex items-center gap-0.5 text-[16px] font-medium text-[var(--am-accent)] active:opacity-60 transition-opacity cursor-pointer"
+            {(showMobileBackBar || mobileScrollPastHeader) && (
+              <div className="h-[42px] px-3 flex items-center justify-between relative">
+                <div className="z-10">
+                  {showMobileBackBar && (
+                    <button
+                      type="button"
+                      onClick={() => (canGoBack ? goBack() : navigate({ section: 'library_hub' }))}
+                      className="inline-flex items-center gap-0.5 text-[16px] font-medium text-[var(--am-accent)] active:opacity-60 transition-opacity cursor-pointer"
+                    >
+                      <ChevronLeft className="w-5 h-5 -ml-1" />
+                      <span>Retour</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Centered iOS Compact Title fades in cleanly as Large Title scrolls under status bar */}
+                <span
+                  className={`absolute left-1/2 -translate-x-1/2 max-w-[58%] truncate text-[16px] font-semibold tracking-[-0.015em] text-[var(--am-text)] transition-all duration-200 pointer-events-none ${
+                    mobileScrollPastHeader
+                      ? 'opacity-100 translate-y-0'
+                      : 'opacity-0 translate-y-1.5'
+                  }`}
                 >
-                  <ChevronLeft className="w-5 h-5 -ml-1" />
-                  <span>Retour</span>
-                </button>
+                  {mobileTitle}
+                </span>
+
+                <div className="w-12" />
               </div>
             )}
           </div>
 
           <div className="flex-1 flex min-h-0 overflow-hidden relative">
-            <main ref={mainRef} className="flex-1 overflow-y-auto am-scroll min-w-0 pb-36 md:pb-0">
+            <main
+              ref={mainRef}
+              onScroll={handleMainScroll}
+              className="flex-1 overflow-y-auto am-scroll min-w-0 pb-36 md:pb-0"
+            >
               <div key={viewKey} className="am-view-enter">
                 {renderMainView()}
               </div>
@@ -184,7 +269,11 @@ function AppShell() {
 
       {/* Subtle Apple Toast Notification */}
       {toastMessage && (
-        <div className="am-toast-in fixed bottom-40 md:bottom-6 left-1/2 z-[60] pointer-events-none">
+        <div
+          className={`am-toast-in fixed left-1/2 z-[60] pointer-events-none ${
+            nowPlayingOpen ? 'top-14 md:top-auto md:bottom-6' : 'bottom-40 md:bottom-6'
+          }`}
+        >
           <div className="am-glass-popover px-4 py-2.5 rounded-full text-[13px] font-medium text-[var(--am-text)] shadow-xl whitespace-nowrap max-w-[90vw] truncate">
             {toastMessage}
           </div>

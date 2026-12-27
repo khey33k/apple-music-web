@@ -26,6 +26,9 @@ export function loadAudioSettings(): AudioSettings {
       const parsed = JSON.parse(raw) as Partial<AudioSettings>;
       return {
         crossfadeSeconds: typeof parsed.crossfadeSeconds === 'number' ? parsed.crossfadeSeconds : 0,
+        autoMix: Boolean(parsed.autoMix),
+        autoMixSeconds: typeof parsed.autoMixSeconds === 'number' ? parsed.autoMixSeconds : 8,
+        autoMixSkipIntro: parsed.autoMixSkipIntro !== undefined ? Boolean(parsed.autoMixSkipIntro) : true,
         eqPreset: parsed.eqPreset || 'off',
         eqBands:
           Array.isArray(parsed.eqBands) && parsed.eqBands.length === 5
@@ -38,6 +41,9 @@ export function loadAudioSettings(): AudioSettings {
   }
   return {
     crossfadeSeconds: 0,
+    autoMix: false,
+    autoMixSeconds: 8,
+    autoMixSkipIntro: true,
     eqPreset: 'off',
     eqBands: [0, 0, 0, 0, 0],
   };

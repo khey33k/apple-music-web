@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   Heart,
+  Infinity as InfinityIcon,
   ListMusic,
   Loader2,
   Maximize2,
@@ -50,6 +51,8 @@ export function TopPlayerBar() {
     cycleRepeat,
     favoriteIds,
     toggleFavorite,
+    audioSettings,
+    toggleAutoMix,
     navigate,
   } = useMusic();
 
@@ -291,6 +294,25 @@ export function TopPlayerBar() {
             }}
           />
         </div>
+
+        {/* Mode Mixage (AutoMix DJ) quick toggle */}
+        <button
+          type="button"
+          onClick={toggleAutoMix}
+          title={audioSettings.autoMix ? 'Mode Mixage DJ activé' : 'Activer le Mode Mixage DJ'}
+          className={`p-2 rounded-lg transition-all cursor-pointer active:scale-90 ${
+            audioSettings.autoMix
+              ? 'text-white am-mix-glow'
+              : 'text-[var(--am-text-secondary)] hover:text-[var(--am-text)] hover:bg-[var(--am-bg-hover)]'
+          }`}
+          style={
+            audioSettings.autoMix
+              ? { background: 'linear-gradient(135deg, #FA2D48 0%, #BF5AF2 100%)' }
+              : undefined
+          }
+        >
+          <InfinityIcon className="w-[17px] h-[17px]" />
+        </button>
 
         {/* Lyrics / Full-screen toggle */}
         <button

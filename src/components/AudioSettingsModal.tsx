@@ -1,4 +1,4 @@
-import { HardDriveDownload, SlidersHorizontal, Trash2, Waves, X } from 'lucide-react';
+import { HardDriveDownload, Infinity as InfinityIcon, SlidersHorizontal, Trash2, Waves, X } from 'lucide-react';
 import type { EqPresetId } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { EQ_LABELS, EQ_PRESETS } from '../services/audioEngine';
@@ -66,6 +66,86 @@ export function AudioSettingsModal() {
         </div>
 
         <div className="p-5 space-y-6 overflow-y-auto am-scroll">
+          {/* Apple Music Mode Mixage (AutoMix DJ Dual-Deck) */}
+          <section className="rounded-2xl p-4 bg-[var(--am-bg-subtle)] border border-[var(--am-border)] space-y-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
+                  style={{ background: 'linear-gradient(135deg, #FA2D48 0%, #BF5AF2 100%)' }}
+                >
+                  <InfinityIcon className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[15px] font-bold leading-tight">Mode Mixage (AutoMix DJ)</h3>
+                  <p className="text-[12px] text-[var(--am-text-secondary)]">
+                    Enchaîne deux platines en courbe DJ continue façon Apple Music iOS 26
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={audioSettings.autoMix}
+                onClick={() => updateAudioSettings({ autoMix: !audioSettings.autoMix })}
+                className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${
+                  audioSettings.autoMix ? 'bg-[var(--am-accent)]' : 'bg-[var(--am-border-strong)]'
+                }`}
+              >
+                <span
+                  className={`block w-5.5 h-5.5 rounded-full bg-white shadow-sm transform transition-transform duration-200 ${
+                    audioSettings.autoMix ? 'translate-x-[22px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {audioSettings.autoMix && (
+              <div className="space-y-3 pt-2 border-t border-[var(--am-border)]">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[12.5px]">
+                    <span className="text-[var(--am-text-secondary)] font-medium">
+                      Durée de la transition DJ
+                    </span>
+                    <span className="font-bold tabular-nums text-[var(--am-accent)]">
+                      {audioSettings.autoMixSeconds} s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={12}
+                    step={1}
+                    value={audioSettings.autoMixSeconds}
+                    onChange={(e) =>
+                      updateAudioSettings({ autoMixSeconds: parseInt(e.target.value, 10) })
+                    }
+                    className="am-slider w-full"
+                    style={{
+                      background: `linear-gradient(to right, var(--am-accent) ${
+                        ((audioSettings.autoMixSeconds - 4) / 8) * 100
+                      }%, var(--am-border-strong) ${((audioSettings.autoMixSeconds - 4) / 8) * 100}%)`,
+                      height: '5px',
+                      borderRadius: '999px',
+                    }}
+                  />
+                </div>
+
+                <label className="flex items-center justify-between text-[13px] cursor-pointer">
+                  <span className="text-[var(--am-text-secondary)]">
+                    Transition dynamique (saute les intros lentes)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={audioSettings.autoMixSkipIntro}
+                    onChange={(e) => updateAudioSettings({ autoMixSkipIntro: e.target.checked })}
+                    className="w-4 h-4 accent-[#FA233B]"
+                  />
+                </label>
+              </div>
+            )}
+          </section>
+
           {/* Crossfade */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
