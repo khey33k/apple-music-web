@@ -92,16 +92,14 @@ async function queryDeezer(pathWithQuery: string): Promise<DeezerTrackItem[]> {
 
   let data: DeezerSearchResponse | null = null;
 
-  // 1. In local dev, use Vite proxy (fast JSON, zero DOM scripts)
-  if (import.meta.env.DEV) {
-    try {
-      const res = await fetch(`/api/deezer${pathWithQuery}`);
-      if (res.ok) {
-        data = (await res.json()) as DeezerSearchResponse;
-      }
-    } catch {
-      // Fall through to JSONP
+  // 1. Try local Vite proxy or Netlify Function (/api/deezer/*)
+  try {
+    const res = await fetch(`/api/deezer${pathWithQuery}`);
+    if (res.ok && (res.headers.get('content-type') || '').includes('json')) {
+      data = (await res.json()) as DeezerSearchResponse;
     }
+  } catch {
+    // Fall through to JSONP
   }
 
   // 2. Lovable / static production fallback: Deezer official JSONP (100% browser client-side!)

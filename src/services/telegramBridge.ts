@@ -74,10 +74,18 @@ export function saveTelegramTracks(tracks: Track[]): void {
 }
 
 /**
- * Resolves a fresh playable audio URL for a Telegram file_id.
- * Works 100% client-side on Lovable / static hosts via Telegram Bot API getFile (CORS-enabled).
+ * Builds the synchronous streaming URL (/api/telegram/stream).
+ * Served locally by Vite middleware and in production by Netlify Functions (netlify/functions/telegram-stream.mts)
+ * with proper audio MIME types (audio/mpeg, audio/flac, audio/mp4) & HTTP Range support for Safari/iOS.
  */
-export async function resolveTelegramAudioUrl(token: string, fileId: string): Promise<string> {
+export function buildTelegramStreamUrl(token: string, fileId: string): string {
+  return `/api/telegram/stream?token=${encodeURIComponent(token.trim())}&file_id=${encodeURIComponent(fileId)}`;
+}
+
+/**
+ * Fallback direct Telegram file URL (used on pure static hosts without /api/telegram/stream).
+ */
+export async function resolveTelegramDirectUrl(token: string, fileId: string): Promise<string> {
   const cleanToken = token.trim();
   const data = await callTelegramDirect<{
     ok: boolean;
@@ -87,11 +95,6 @@ export async function resolveTelegramAudioUrl(token: string, fileId: string): Pr
 
   if (data.ok && data.result?.file_path) {
     return `https://api.telegram.org/file/bot${encodeURIComponent(cleanToken)}/${data.result.file_path}`;
-  }
-
-  // Fallback to local Vite dev proxy if available
-  if (import.meta.env.DEV) {
-    return `/api/telegram/stream?token=${encodeURIComponent(cleanToken)}&file_id=${encodeURIComponent(fileId)}`;
   }
 
   throw new Error(formatTelegramError(data.description));

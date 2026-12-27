@@ -1,0 +1,30 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/api/telegram/stream"
+  to = "/.netlify/functions/telegram-stream"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/deezer/*"
+  to = "/.netlify/functions/deezer-proxy/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/media-server/proxy"
+  to = "/.netlify/functions/media-proxy"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

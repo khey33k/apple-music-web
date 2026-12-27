@@ -10,10 +10,11 @@ import {
   type ServerPlaylistSummary,
 } from '../services/mediaServerApi';
 import {
+  buildTelegramStreamUrl,
   enrichTelegramTracksMetadata,
   loadTelegramConfig,
   loadTelegramTracks,
-  resolveTelegramAudioUrl,
+  resolveTelegramDirectUrl,
   saveTelegramConfig,
   saveTelegramTracks,
   scanTelegramChannelHistory,
@@ -889,6 +890,30 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const onError = () => {
       setIsLoadingAudio(false);
       setIsPlaying(false);
+      const q = queueRef.current;
+      const idx = queueIndexRef.current;
+      const active = idx >= 0 && idx < q.length ? q[idx] : null;
+      // If /api/telegram/stream is unavailable on a static-only host, try direct Telegram file URL once
+      if (
+        active?.source === 'telegram' &&
+        active.telegramFileId &&
+        audio.src.includes('/api/telegram/stream') &&
+        !audio.dataset.fallbackTried
+      ) {
+        const savedToken = loadTelegramConfig().token;
+        if (savedToken) {
+          audio.dataset.fallbackTried = '1';
+          resolveTelegramDirectUrl(savedToken, active.telegramFileId)
+            .then((directUrl) => {
+              audio.src = directUrl;
+              audio.play().catch(() => {});
+            })
+            .catch(() => {
+              showToast('Impossible de lire cet audio Telegram (vérifiez votre token dans Bot Telegram).');
+            });
+          return;
+        }
+      }
     };
 
     audio.addEventListener('timeupdate', onTimeUpdate);
@@ -926,29 +951,28 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setDuration(currentTrack.duration || 0);
     setIsLoadingAudio(true);
 
-    let cancelled = false;
-    const startPlayback = async () => {
-      let src = currentTrack.audioUrl;
-      // On Lovable / static deployments, Telegram file_path links expire after ~1h; refresh seamlessly
-      if (
-        currentTrack.source === 'telegram' &&
-        currentTrack.telegramFileId &&
-        telegramConfig.token
-      ) {
-        try {
-          src = await resolveTelegramAudioUrl(telegramConfig.token, currentTrack.telegramFileId);
-        } catch {
-          // Keep existing src as fallback
-        }
-      }
-      if (cancelled || !audioRef.current) return;
-      audioRef.current.src = src;
-      audioRef.current.play().catch(() => {
-        setIsPlaying(false);
+    delete audio.dataset.fallbackTried;
+
+    let src = currentTrack.audioUrl;
+    if (currentTrack.source === 'telegram' && currentTrack.telegramFileId) {
+      if (!telegramConfig.token) {
         setIsLoadingAudio(false);
-      });
-    };
-    startPlayback();
+        setIsPlaying(false);
+        showToast('Connectez votre token dans l’onglet Bot Telegram pour lire vos sons.');
+        return;
+      }
+      // Synchronous streaming URL preserves Safari/iOS click gesture & returns proper audio/mpeg MIME type
+      src = buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId);
+    }
+
+    audio.src = src;
+    audio.play().catch((err) => {
+      setIsPlaying(false);
+      setIsLoadingAudio(false);
+      if (err && err.name !== 'AbortError') {
+        showToast('Cliquez sur Lecture pour démarrer le son.');
+      }
+    });
 
     // Record in history & recently played
     setHistory((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 40));
@@ -963,11 +987,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         artwork: currentTrack.artworkUrl ? [{ src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
       });
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [currentTrack, telegramConfig.token]);
+  }, [currentTrack, telegramConfig.token, showToast]);
 
   // Sync volume
   useEffect(() => {
@@ -1022,11 +1042,25 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
-      audio.play().catch(() => {});
+      // Ensure src is populated (e.g. if token was entered after selecting track)
+      if (!audio.src || audio.src === window.location.href) {
+        if (currentTrack.source === 'telegram' && currentTrack.telegramFileId) {
+          if (!telegramConfig.token) {
+            showToast('Connectez votre token dans l’onglet Bot Telegram pour lire vos sons.');
+            return;
+          }
+          audio.src = buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId);
+        } else if (currentTrack.audioUrl) {
+          audio.src = currentTrack.audioUrl;
+        }
+      }
+      audio.play().catch(() => {
+        showToast('Impossible de lancer la lecture sur ce navigateur.');
+      });
     } else {
       audio.pause();
     }
-  }, [currentTrack]);
+  }, [currentTrack, telegramConfig.token, showToast]);
 
   const nextTrack = useCallback(() => {
     if (queue.length === 0) return;
