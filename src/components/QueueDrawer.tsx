@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { GripVertical, Trash2, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { EqualizerBars } from './EqualizerBars';
 import { formatTime } from '../utils/format';
@@ -16,10 +16,12 @@ export function QueueDrawer() {
     playQueue,
     playTrack,
     removeFromQueue,
+    reorderQueue,
     clearUpcomingQueue,
   } = useMusic();
 
   const [tab, setTab] = useState<'upnext' | 'history'>('upnext');
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
 
   const upcoming = queueIndex >= 0 ? queue.slice(queueIndex + 1) : [];
 
@@ -132,9 +134,22 @@ export function QueueDrawer() {
                     return (
                       <div
                         key={`${track.id}-${actualIdx}`}
+                        draggable
+                        onDragStart={() => setDragFromIdx(actualIdx)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => {
+                          if (dragFromIdx !== null && dragFromIdx !== actualIdx) {
+                            reorderQueue(dragFromIdx, actualIdx);
+                          }
+                          setDragFromIdx(null);
+                        }}
+                        onDragEnd={() => setDragFromIdx(null)}
                         onClick={() => playQueue(queue, actualIdx)}
-                        className="group flex items-center gap-2.5 p-2 rounded-lg hover:bg-[var(--am-bg-hover)] cursor-pointer transition-colors"
+                        className={`group flex items-center gap-2 p-2 rounded-lg hover:bg-[var(--am-bg-hover)] cursor-pointer transition-colors ${
+                          dragFromIdx === actualIdx ? 'opacity-45' : ''
+                        }`}
                       >
+                        <GripVertical className="w-3.5 h-3.5 text-[var(--am-text-tertiary)] opacity-45 group-hover:opacity-100 shrink-0 cursor-grab" />
                         <img
                           src={track.artworkUrl}
                           alt={track.title}

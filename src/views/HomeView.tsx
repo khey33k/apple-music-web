@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Play, Sparkles, HardDrive, Send, Server, ChevronRight } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Play, Sparkles, HardDrive, Send, Server, ChevronRight, Trophy } from 'lucide-react';
 import type { Album, Track } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { searchITunesMultiAlbums, searchITunesMultiSongs, searchITunesSongs } from '../services/itunesApi';
@@ -56,12 +56,86 @@ export function HomeView() {
     recentlyPlayed,
     localTracks,
     telegramTracks,
+    allLibraryTracks,
+    favoriteIds,
+    listeningStats,
     mediaServerConfig,
     serverAlbums,
     serverSongs,
     navigate,
     showToast,
   } = useMusic();
+
+  // Build real personalized mixes from the user's own library (465+ Telegram/Local/Server tracks!)
+  const personalLibrary = useMemo(
+    () => [...telegramTracks, ...localTracks, ...serverSongs],
+    [telegramTracks, localTracks, serverSongs]
+  );
+
+  const personalMixCards = useMemo(() => {
+    if (personalLibrary.length < 4) return null;
+
+    const favTracks = allLibraryTracks.filter((t) => favoriteIds.has(t.id));
+    const mostPlayed = [...personalLibrary]
+      .filter((t) => (listeningStats.trackPlays[t.id] || 0) > 0)
+      .sort(
+        (a, b) => (listeningStats.trackPlays[b.id] || 0) - (listeningStats.trackPlays[a.id] || 0)
+      );
+    const unplayed = personalLibrary.filter((t) => !(listeningStats.trackPlays[t.id] || 0));
+
+    const artistSample = (list: Track[]) => {
+      const names = Array.from(new Set(list.map((t) => t.artist))).slice(0, 4);
+      return names.join(', ');
+    };
+
+    const mixStation = personalLibrary;
+    const mixFavs = favTracks.length >= 2 ? favTracks : mostPlayed.length >= 2 ? mostPlayed : personalLibrary.slice(0, 30);
+    const mixTop = mostPlayed.length >= 2 ? mostPlayed : personalLibrary.slice(0, 40);
+    const mixRediscover = unplayed.length >= 4 ? unplayed : personalLibrary;
+
+    return [
+      {
+        id: 'pm-station',
+        eyebrow: `VOTRE BIBLIOTHÈQUE • ${personalLibrary.length} TITRES`,
+        title: 'Ma Station',
+        subtitle: artistSample(mixStation),
+        artwork: mixStation[0]?.artworkUrl,
+        gradient: 'linear-gradient(155deg, #FA233B 0%, #C71546 55%, #1E1B4B 100%)',
+        tracks: mixStation,
+        shuffled: true,
+      },
+      {
+        id: 'pm-favs',
+        eyebrow: favTracks.length > 0 ? `${favTracks.length} FAVORIS` : 'SÉLECTION PERSO',
+        title: 'Mix Favoris',
+        subtitle: artistSample(mixFavs),
+        artwork: mixFavs[0]?.artworkUrl,
+        gradient: 'linear-gradient(155deg, #5E5CE6 0%, #BF5AF2 55%, #1C1C1E 100%)',
+        tracks: mixFavs,
+        shuffled: true,
+      },
+      {
+        id: 'pm-replay',
+        eyebrow: 'REPLAY • LES PLUS ÉCOUTÉS',
+        title: 'Mix Replay',
+        subtitle: artistSample(mixTop),
+        artwork: mixTop[0]?.artworkUrl,
+        gradient: 'linear-gradient(155deg, #FF9F0A 0%, #FA233B 58%, #3B0764 100%)',
+        tracks: mixTop,
+        shuffled: false,
+      },
+      {
+        id: 'pm-rediscover',
+        eyebrow: 'REDÉCOUVERTE',
+        title: 'Pépites cachées',
+        subtitle: artistSample(mixRediscover),
+        artwork: mixRediscover[Math.min(2, mixRediscover.length - 1)]?.artworkUrl,
+        gradient: 'linear-gradient(155deg, #0A84FF 0%, #00C7BE 55%, #0F172A 100%)',
+        tracks: mixRediscover,
+        shuffled: true,
+      },
+    ];
+  }, [personalLibrary, allLibraryTracks, favoriteIds, listeningStats.trackPlays]);
 
   const [featuredTracks, setFeaturedTracks] = useState<Track[]>([]);
   const [recommendedAlbums, setRecommendedAlbums] = useState<Album[]>([]);
@@ -141,67 +215,127 @@ export function HomeView() {
         </span>
       </header>
 
-      {/* Section 1: Apple Music Tall Editorial Cards (Horizontal snap-scroll on iPhone!) */}
+      {/* Section 1: Apple Music Tall Editorial Cards (Real Personal Mixes when user has tracks!) */}
       <section>
         <div className="flex items-center justify-between mb-3.5">
           <h2 className="text-[21px] md:text-[20px] font-bold tracking-[-0.02em]">
             Sélection pour vous
           </h2>
+          <button
+            type="button"
+            onClick={() => navigate({ section: 'replay' })}
+            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--am-accent)] hover:underline cursor-pointer"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            Replay
+          </button>
         </div>
 
         <div className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory gap-3.5 -mx-5 px-5 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 xl:grid-cols-4 sm:gap-5">
-          {EDITORIAL_MIXES.map((mix) => {
-            const art = mixArtworks[mix.id];
-            const isBusy = launchingMixId === mix.id;
-            return (
-              <div
-                key={mix.id}
-                onClick={() => handlePlayMix(mix)}
-                className="group relative rounded-[14px] overflow-hidden cursor-pointer shrink-0 w-[74vw] sm:w-auto snap-start aspect-[4/4.5] flex flex-col justify-between p-5 text-white transition-transform duration-300 hover:scale-[1.015]"
-                style={{
-                  background: mix.gradient,
-                  boxShadow: 'var(--am-shadow-card)',
-                }}
-              >
-                {art && (
-                  <img
-                    src={art}
-                    alt=""
-                    className="absolute inset-0 w-full h-full object-cover opacity-55 mix-blend-luminosity group-hover:scale-105 transition-transform duration-500"
-                  />
-                )}
+          {personalMixCards
+            ? personalMixCards.map((mix) => (
                 <div
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.15) 45%, rgba(0,0,0,0.72) 100%)',
+                  key={mix.id}
+                  onClick={() => {
+                    playQueue(mix.tracks, 0, mix.shuffled);
+                    showToast(`Lecture : ${mix.title}`);
                   }}
-                />
+                  className="group relative rounded-[14px] overflow-hidden cursor-pointer shrink-0 w-[74vw] sm:w-auto snap-start aspect-[4/4.5] flex flex-col justify-between p-5 text-white transition-transform duration-300 hover:scale-[1.015] active:scale-[0.97]"
+                  style={{
+                    background: mix.gradient,
+                    boxShadow: 'var(--am-shadow-card)',
+                  }}
+                >
+                  {mix.artwork && (
+                    <img
+                      src={mix.artwork}
+                      alt=""
+                      className="absolute inset-0 w-full h-full object-cover opacity-55 mix-blend-luminosity group-hover:scale-105 transition-transform duration-500"
+                    />
+                  )}
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.15) 45%, rgba(0,0,0,0.74) 100%)',
+                    }}
+                  />
 
-                <div className="relative z-10 flex items-center justify-between">
-                  <span className="text-[10.5px] font-bold tracking-[0.08em] uppercase text-white/85">
-                    {mix.eyebrow}
-                  </span>
-                  <Sparkles className="w-4 h-4 text-white/75" />
-                </div>
-
-                <div className="relative z-10 space-y-1.5">
-                  <h3 className="text-[23px] font-bold tracking-[-0.025em] leading-tight">
-                    {mix.title}
-                  </h3>
-                  <p className="text-[12.5px] text-white/80 line-clamp-2 leading-snug">
-                    {mix.subtitle}
-                  </p>
-                  <div className="pt-2">
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/20 backdrop-blur-md text-[12px] font-semibold group-hover:bg-white/30 transition-colors">
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      {isBusy ? 'Chargement…' : 'Écouter'}
+                  <div className="relative z-10 flex items-center justify-between">
+                    <span className="text-[10.5px] font-bold tracking-[0.08em] uppercase text-white/85">
+                      {mix.eyebrow}
                     </span>
+                    <Sparkles className="w-4 h-4 text-white/75" />
+                  </div>
+
+                  <div className="relative z-10 space-y-1.5">
+                    <h3 className="text-[23px] font-bold tracking-[-0.025em] leading-tight">
+                      {mix.title}
+                    </h3>
+                    <p className="text-[12.5px] text-white/80 line-clamp-2 leading-snug">
+                      {mix.subtitle}
+                    </p>
+                    <div className="pt-2">
+                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/20 backdrop-blur-md text-[12px] font-semibold group-hover:bg-white/30 transition-colors">
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Écouter
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              ))
+            : EDITORIAL_MIXES.map((mix) => {
+                const art = mixArtworks[mix.id];
+                const isBusy = launchingMixId === mix.id;
+                return (
+                  <div
+                    key={mix.id}
+                    onClick={() => handlePlayMix(mix)}
+                    className="group relative rounded-[14px] overflow-hidden cursor-pointer shrink-0 w-[74vw] sm:w-auto snap-start aspect-[4/4.5] flex flex-col justify-between p-5 text-white transition-transform duration-300 hover:scale-[1.015] active:scale-[0.97]"
+                    style={{
+                      background: mix.gradient,
+                      boxShadow: 'var(--am-shadow-card)',
+                    }}
+                  >
+                    {art && (
+                      <img
+                        src={art}
+                        alt=""
+                        className="absolute inset-0 w-full h-full object-cover opacity-55 mix-blend-luminosity group-hover:scale-105 transition-transform duration-500"
+                      />
+                    )}
+                    <div
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.15) 45%, rgba(0,0,0,0.72) 100%)',
+                      }}
+                    />
+
+                    <div className="relative z-10 flex items-center justify-between">
+                      <span className="text-[10.5px] font-bold tracking-[0.08em] uppercase text-white/85">
+                        {mix.eyebrow}
+                      </span>
+                      <Sparkles className="w-4 h-4 text-white/75" />
+                    </div>
+
+                    <div className="relative z-10 space-y-1.5">
+                      <h3 className="text-[23px] font-bold tracking-[-0.025em] leading-tight">
+                        {mix.title}
+                      </h3>
+                      <p className="text-[12.5px] text-white/80 line-clamp-2 leading-snug">
+                        {mix.subtitle}
+                      </p>
+                      <div className="pt-2">
+                        <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/20 backdrop-blur-md text-[12px] font-semibold group-hover:bg-white/30 transition-colors">
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          {isBusy ? 'Chargement…' : 'Écouter'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
         </div>
       </section>
 

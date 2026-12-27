@@ -216,3 +216,36 @@ export async function deleteLocalTrack(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function updateLocalTrackMetadata(
+  id: string,
+  updates: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'artworkUrl' | 'releaseYear' | 'genre'>>
+): Promise<Track | null> {
+  const db = await openDb();
+  const existing = await new Promise<StoredLocalTrack | undefined>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).get(id);
+    req.onsuccess = () => resolve(req.result as StoredLocalTrack | undefined);
+    req.onerror = () => reject(req.error);
+  });
+  if (!existing) return null;
+
+  const updated: StoredLocalTrack = {
+    ...existing,
+    title: updates.title ?? existing.title,
+    artist: updates.artist ?? existing.artist,
+    album: updates.album ?? existing.album,
+    artworkUrl: updates.artworkUrl ?? existing.artworkUrl,
+    releaseYear: updates.releaseYear ?? existing.releaseYear,
+    genre: updates.genre ?? existing.genre,
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(updated);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
+  return hydrateTrack(updated);
+}

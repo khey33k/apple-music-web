@@ -101,6 +101,7 @@ export type NavSection =
   | 'radio'
   | 'search'
   | 'library_hub'
+  | 'replay'
   | 'recent'
   | 'artists'
   | 'albums'
@@ -112,6 +113,22 @@ export type NavSection =
   | 'playlist'
   | 'album_detail'
   | 'artist_detail';
+
+export interface ListeningStats {
+  totalSeconds: number;
+  totalPlays: number;
+  trackPlays: Record<string, number>;
+  artistPlays: Record<string, number>;
+}
+
+export type EqPresetId = 'off' | 'bass' | 'hiphop' | 'electronic' | 'vocal' | 'acoustic' | 'latenight' | 'custom';
+
+export interface AudioSettings {
+  crossfadeSeconds: number; // 0 = off, 1..10
+  eqPreset: EqPresetId;
+  /** 5 bands in dB (-12 to +12): 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz */
+  eqBands: [number, number, number, number, number];
+}
 
 export type RepeatMode = 'off' | 'all' | 'one';
 

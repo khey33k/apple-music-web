@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react';
 import {
+  ArrowDownCircle,
   Disc3,
   FolderUp,
   HardDrive,
@@ -17,6 +18,7 @@ import type { Album, Track } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { TrackRow } from '../components/TrackRow';
 import { AlbumCard } from '../components/AlbumCard';
+import { PlaylistArtwork } from '../components/PlaylistArtwork';
 import { formatTotalDuration } from '../utils/format';
 import { stripFeaturing } from '../services/metadataEnricher';
 
@@ -451,7 +453,7 @@ export function LocalFilesView() {
 }
 
 export function PlaylistDetailView({ playlistId }: { playlistId: string }) {
-  const { playlists, getTrackById, deletePlaylist, navigate } = useMusic();
+  const { playlists, getTrackById, deletePlaylist, downloadTracksOffline, navigate } = useMusic();
   const playlist = playlists.find((p) => p.id === playlistId);
 
   if (!playlist) {
@@ -470,24 +472,20 @@ export function PlaylistDetailView({ playlistId }: { playlistId: string }) {
 
   return (
     <div className="px-6 md:px-10 pb-24 pt-6 max-w-[1440px] mx-auto space-y-8">
-      {/* Apple Music Playlist Hero */}
+      {/* Apple Music Playlist Hero with 2x2 Mosaic Artwork */}
       <div className="flex flex-col md:flex-row items-center md:items-end gap-7">
         <div
-          className="w-52 h-52 sm:w-60 sm:h-60 rounded-[14px] overflow-hidden shrink-0 flex items-center justify-center"
+          className="w-52 h-52 sm:w-60 sm:h-60 rounded-[14px] overflow-hidden shrink-0"
           style={{
-            background: playlist.gradient,
             boxShadow: 'var(--am-shadow-art)',
           }}
         >
-          {tracks[0]?.artworkUrl ? (
-            <img
-              src={tracks[0].artworkUrl}
-              alt={playlist.name}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <ListMusic className="w-20 h-20 text-white/85" />
-          )}
+          <PlaylistArtwork
+            tracks={tracks}
+            gradient={playlist.gradient}
+            coverUrl={playlist.coverUrl}
+            size="lg"
+          />
         </div>
 
         <div className="flex-1 text-center md:text-left space-y-2 min-w-0">
@@ -511,14 +509,26 @@ export function PlaylistDetailView({ playlistId }: { playlistId: string }) {
             <ActionBar
               tracks={tracks}
               extra={
-                <button
-                  type="button"
-                  onClick={() => deletePlaylist(playlist.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium text-[var(--am-text-secondary)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  Supprimer
-                </button>
+                <>
+                  {tracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => downloadTracksOffline(tracks)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--am-bg-subtle)] border border-[var(--am-border)] hover:bg-[var(--am-bg-hover)] text-[13px] font-semibold text-[var(--am-text)] transition-colors cursor-pointer"
+                    >
+                      <ArrowDownCircle className="w-4 h-4 text-[var(--am-accent)]" />
+                      Hors-ligne
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => deletePlaylist(playlist.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium text-[var(--am-text-secondary)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Supprimer
+                  </button>
+                </>
               }
             />
           </div>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Play, Shuffle } from 'lucide-react';
+import { ArrowDownCircle, Loader2, Play, Shuffle } from 'lucide-react';
 import type { Album, Track } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { lookupITunesAlbum, searchITunesAlbums, searchITunesSongs } from '../services/itunesApi';
@@ -17,7 +17,7 @@ export function AlbumDetailView({
   albumId: string;
   albumPreview?: Album;
 }) {
-  const { playQueue, navigate, mediaServerConfig } = useMusic();
+  const { playQueue, downloadTracksOffline, navigate, mediaServerConfig } = useMusic();
   const [album, setAlbum] = useState<Album | null>(albumPreview || null);
   const [tracks, setTracks] = useState<Track[]>(albumPreview?.tracks || []);
   const [loading, setLoading] = useState(!albumPreview?.tracks?.length);
@@ -132,6 +132,17 @@ export function AlbumDetailView({
               <Shuffle className="w-4 h-4" />
               Aléatoire
             </button>
+            {tracks.length > 0 && tracks[0]?.source !== 'local' && (
+              <button
+                type="button"
+                onClick={() => downloadTracksOffline(tracks)}
+                title="Télécharger l'album pour écoute hors-ligne"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[var(--am-bg-subtle)] hover:bg-[var(--am-bg-active)] text-[var(--am-text)] text-[13.5px] font-semibold transition-colors cursor-pointer border border-[var(--am-border)]"
+              >
+                <ArrowDownCircle className="w-4 h-4 text-[var(--am-accent)]" />
+                Hors-ligne
+              </button>
+            )}
           </div>
         </div>
       </div>

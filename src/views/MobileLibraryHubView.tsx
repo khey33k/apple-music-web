@@ -11,7 +11,9 @@ import {
   Plus,
   Send,
   Server,
+  SlidersHorizontal,
   Sun,
+  Trophy,
 } from 'lucide-react';
 import type { NavSection } from '../types/music';
 import { useMusic } from '../context/MusicContext';
@@ -29,6 +31,7 @@ export function MobileLibraryHubView() {
     mediaServerConfig,
     createPlaylist,
     playQueue,
+    setAudioSettingsOpen,
     theme,
     toggleTheme,
   } = useMusic();
@@ -81,6 +84,11 @@ export function MobileLibraryHubView() {
       icon: <Heart className="w-[22px] h-[22px]" strokeWidth={1.85} />,
       count: favoriteIds.size > 0 ? favoriteIds.size : undefined,
     },
+    {
+      id: 'replay',
+      label: 'Replay',
+      icon: <Trophy className="w-[22px] h-[22px]" strokeWidth={1.85} />,
+    },
   ];
 
   const sourceRows: {
@@ -124,12 +132,20 @@ export function MobileLibraryHubView() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setAudioSettingsOpen(true)}
+            aria-label="Égaliseur et réglages audio"
+            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)] active:scale-90 transition-transform"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               const pl = createPlaylist(`Playlist ${playlists.length + 1}`);
               navigate({ section: 'playlist', playlistId: pl.id });
             }}
             aria-label="Nouvelle playlist"
-            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)]"
+            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)] active:scale-90 transition-transform"
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -137,7 +153,7 @@ export function MobileLibraryHubView() {
             type="button"
             onClick={toggleTheme}
             aria-label="Changer de thème"
-            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-text)]"
+            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-text)] active:scale-90 transition-transform"
           >
             {theme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" />

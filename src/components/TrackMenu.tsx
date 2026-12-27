@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownCircle,
   Check,
+  CheckCircle2,
   Disc3,
   Heart,
   ListEnd,
   ListPlus,
   ListStart,
+  Loader2,
   MoreHorizontal,
+  Pencil,
   Plus,
   Trash2,
   UserRound,
@@ -38,6 +42,11 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
     createPlaylist,
     removeLocalTrack,
     removeTelegramTrack,
+    offlineIds,
+    downloadingIds,
+    downloadTrackOffline,
+    deleteOfflineTrack,
+    setEditingTrack,
     navigate,
   } = useMusic();
 
@@ -55,6 +64,8 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
 
   const isFav = favoriteIds.has(track.id);
   const inLib = isTrackInLibrary(track.id);
+  const isOffline = offlineIds.has(track.id) || track.source === 'local';
+  const isDownloading = downloadingIds.has(track.id);
 
   return (
     <div className="relative" ref={menuRef} onClick={(e) => e.stopPropagation()}>
@@ -128,6 +139,41 @@ export function TrackMenu({ track, playlistId, compact = false }: TrackMenuProps
             <Heart className={`w-4 h-4 text-[var(--am-accent)] ${isFav ? 'fill-current' : ''}`} />
             <span>{isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}</span>
           </button>
+
+          {track.source !== 'local' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isOffline) deleteOfflineTrack(track.id);
+                else downloadTrackOffline(track);
+                setOpen(false);
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[var(--am-bg-hover)] text-left"
+            >
+              {isDownloading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--am-accent)]" />
+              ) : isOffline ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+              ) : (
+                <ArrowDownCircle className="w-4 h-4 text-[var(--am-accent)]" />
+              )}
+              <span>{isOffline ? 'Retirer du hors-ligne' : 'Télécharger hors-ligne'}</span>
+            </button>
+          )}
+
+          {(track.source === 'telegram' || track.source === 'local') && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTrack(track);
+                setOpen(false);
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[var(--am-bg-hover)] text-left"
+            >
+              <Pencil className="w-4 h-4 text-[var(--am-text-secondary)]" />
+              <span>Modifier les infos…</span>
+            </button>
+          )}
 
           <button
             type="button"

@@ -1,4 +1,4 @@
-import { Heart, Pause, Play, Send, HardDrive, Server } from 'lucide-react';
+import { CheckCircle2, Heart, Pause, Play, Send, HardDrive, Server } from 'lucide-react';
 import type { Track } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { formatTime } from '../utils/format';
@@ -24,10 +24,20 @@ export function TrackRow({
   zebra = true,
   playlistId,
 }: TrackRowProps) {
-  const { currentTrack, isPlaying, playTrack, favoriteIds, toggleFavorite, navigate, allLibraryTracks } = useMusic();
+  const {
+    currentTrack,
+    isPlaying,
+    playTrack,
+    favoriteIds,
+    offlineIds,
+    toggleFavorite,
+    navigate,
+    allLibraryTracks,
+  } = useMusic();
 
   const isCurrent = currentTrack?.id === track.id;
   const isFav = favoriteIds.has(track.id);
+  const isOffline = offlineIds.has(track.id);
 
   return (
     <div
@@ -122,6 +132,11 @@ export function TrackRow({
             >
               <HardDrive className="w-2.5 h-2.5" />
               Local
+            </span>
+          )}
+          {isOffline && (
+            <span title="Téléchargé hors-ligne" className="shrink-0 text-emerald-500">
+              <CheckCircle2 className="w-3.5 h-3.5" />
             </span>
           )}
         </div>

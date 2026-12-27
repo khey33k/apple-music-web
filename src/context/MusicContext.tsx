@@ -1,7 +1,37 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { Album, ArtistSummary, MediaServerConfig, NavSection, Playlist, RepeatMode, TelegramBotConfig, Track } from '../types/music';
-import { deleteLocalTrack, enrichLocalTracksMetadata, importLocalFiles, loadLocalTracks } from '../services/localLibraryDb';
+import type {
+  Album,
+  ArtistSummary,
+  AudioSettings,
+  ListeningStats,
+  MediaServerConfig,
+  NavSection,
+  Playlist,
+  RepeatMode,
+  TelegramBotConfig,
+  Track,
+} from '../types/music';
+import {
+  deleteLocalTrack,
+  enrichLocalTracksMetadata,
+  importLocalFiles,
+  loadLocalTracks,
+  updateLocalTrackMetadata,
+} from '../services/localLibraryDb';
 import { isGenericAlbum, isGenericArtist } from '../services/itunesApi';
+import { stripFeaturing } from '../services/metadataEnricher';
+import {
+  clearAllOfflineTracks,
+  downloadTrackForOffline,
+  getOfflineAudioUrl,
+  loadOfflineIds,
+  removeOfflineTrack,
+} from '../services/offlineCache';
+import {
+  loadAudioSettings,
+  saveAudioSettings,
+  WebAudioEqChain,
+} from '../services/audioEngine';
 import {
   fetchServerOverview,
   loadMediaServerConfig,
@@ -27,6 +57,7 @@ const FAVORITES_KEY = 'am_favorites_v1';
 const SAVED_TRACKS_KEY = 'am_saved_tracks_v1';
 const PLAYLISTS_KEY = 'am_playlists_v1';
 const RECENT_KEY = 'am_recent_played_v1';
+const STATS_KEY = 'am_listening_stats_v1';
 const THEME_KEY = 'am_theme_v1';
 
 interface NavigationState {
@@ -86,7 +117,33 @@ interface MusicContextValue {
   addToQueueNext: (track: Track) => void;
   addToQueueEnd: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   clearUpcomingQueue: () => void;
+
+  // Audio Settings (EQ + Crossfade)
+  audioSettings: AudioSettings;
+  updateAudioSettings: (partial: Partial<AudioSettings>) => void;
+  audioSettingsOpen: boolean;
+  setAudioSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+
+  // Offline Downloads
+  offlineIds: Set<string>;
+  downloadingIds: Set<string>;
+  downloadTrackOffline: (track: Track) => Promise<void>;
+  downloadTracksOffline: (tracks: Track[]) => Promise<void>;
+  deleteOfflineTrack: (trackId: string) => Promise<void>;
+  clearOfflineCache: () => Promise<void>;
+
+  // Track Metadata Editor
+  editingTrack: Track | null;
+  setEditingTrack: React.Dispatch<React.SetStateAction<Track | null>>;
+  updateTrackMetadata: (
+    trackId: string,
+    updates: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'artworkUrl' | 'releaseYear' | 'genre'>>
+  ) => Promise<void>;
+
+  // Replay Listening Stats
+  listeningStats: ListeningStats;
 
   // Library State & Actions
   localTracks: Track[];
@@ -813,10 +870,143 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [telegramConfig, telegramTracks, showToast]
   );
 
+  // Audio Settings, Offline Cache, Track Editor & Replay Listening Stats
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [offlineIdsArr, setOfflineIdsArr] = useState<string[]>(() => loadOfflineIds());
+  const [downloadingIdsArr, setDownloadingIdsArr] = useState<string[]>([]);
+  const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [listeningStats, setListeningStats] = useState<ListeningStats>(() =>
+    loadJson<ListeningStats>(STATS_KEY, {
+      totalSeconds: 0,
+      totalPlays: 0,
+      trackPlays: {},
+      artistPlays: {},
+    })
+  );
+
+  const offlineIds = useMemo(() => new Set(offlineIdsArr), [offlineIdsArr]);
+  const downloadingIds = useMemo(() => new Set(downloadingIdsArr), [downloadingIdsArr]);
+
+  useEffect(() => {
+    localStorage.setItem(STATS_KEY, JSON.stringify(listeningStats));
+  }, [listeningStats]);
+
+  const updateAudioSettings = useCallback((partial: Partial<AudioSettings>) => {
+    setAudioSettings((prev) => {
+      const next = { ...prev, ...partial };
+      saveAudioSettings(next);
+      return next;
+    });
+  }, []);
+
+  const downloadTrackOffline = useCallback(
+    async (track: Track) => {
+      if (offlineIds.has(track.id) || track.source === 'local') {
+        showToast(`« ${track.title} » est déjà disponible hors-ligne`);
+        return;
+      }
+      setDownloadingIdsArr((prev) => (prev.includes(track.id) ? prev : [...prev, track.id]));
+      try {
+        const ok = await downloadTrackForOffline(track, telegramConfig.token);
+        if (ok) {
+          setOfflineIdsArr(loadOfflineIds());
+          showToast(`« ${track.title} » téléchargé pour écoute hors-ligne`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Échec du téléchargement hors-ligne');
+      } finally {
+        setDownloadingIdsArr((prev) => prev.filter((id) => id !== track.id));
+      }
+    },
+    [offlineIds, telegramConfig.token, showToast]
+  );
+
+  const downloadTracksOffline = useCallback(
+    async (tracks: Track[]) => {
+      const pending = tracks.filter((t) => t.source !== 'local' && !offlineIds.has(t.id));
+      if (pending.length === 0) {
+        showToast('Tous ces morceaux sont déjà disponibles hors-ligne !');
+        return;
+      }
+      showToast(`Téléchargement hors-ligne de ${pending.length} morceau${pending.length > 1 ? 'x' : ''}…`);
+      let okCount = 0;
+      for (const track of pending) {
+        setDownloadingIdsArr((prev) => (prev.includes(track.id) ? prev : [...prev, track.id]));
+        try {
+          const ok = await downloadTrackForOffline(track, telegramConfig.token);
+          if (ok) {
+            okCount++;
+            setOfflineIdsArr(loadOfflineIds());
+          }
+        } catch {
+          // continue batch
+        } finally {
+          setDownloadingIdsArr((prev) => prev.filter((id) => id !== track.id));
+        }
+      }
+      showToast(`${okCount} morceau${okCount > 1 ? 'x' : ''} prêt${okCount > 1 ? 's' : ''} pour l’écoute hors-ligne`);
+    },
+    [offlineIds, telegramConfig.token, showToast]
+  );
+
+  const deleteOfflineTrack = useCallback(
+    async (trackId: string) => {
+      await removeOfflineTrack(trackId);
+      setOfflineIdsArr(loadOfflineIds());
+      showToast('Retiré du stockage hors-ligne');
+    },
+    [showToast]
+  );
+
+  const clearOfflineCache = useCallback(async () => {
+    await clearAllOfflineTracks();
+    setOfflineIdsArr([]);
+    showToast('Cache audio hors-ligne vidé');
+  }, [showToast]);
+
+  const updateTrackMetadata = useCallback(
+    async (
+      trackId: string,
+      updates: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'artworkUrl' | 'releaseYear' | 'genre'>>
+    ) => {
+      const patch = (t: Track): Track => (t.id === trackId ? { ...t, ...updates } : t);
+
+      setTelegramTracks((prev) => {
+        if (!prev.some((t) => t.id === trackId)) return prev;
+        const next = prev.map(patch);
+        saveTelegramTracks(next);
+        return next;
+      });
+      setSavedTracks((prev) => (prev.some((t) => t.id === trackId) ? prev.map(patch) : prev));
+      setRecentlyPlayed((prev) => (prev.some((t) => t.id === trackId) ? prev.map(patch) : prev));
+      setQueue((prev) => (prev.some((t) => t.id === trackId) ? prev.map(patch) : prev));
+      setHistory((prev) => (prev.some((t) => t.id === trackId) ? prev.map(patch) : prev));
+
+      if (trackId.startsWith('local-')) {
+        const updatedLocal = await updateLocalTrackMetadata(trackId, updates);
+        if (updatedLocal) {
+          setLocalTracks((prev) => prev.map((t) => (t.id === trackId ? updatedLocal : t)));
+        }
+      }
+
+      showToast('Informations du morceau mises à jour');
+    },
+    [showToast]
+  );
+
   // ========================
   // AUDIO PLAYER ENGINE
   // ========================
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadAudioRef = useRef<HTMLAudioElement | null>(null);
+  const eqChainRef = useRef<WebAudioEqChain | null>(null);
+  const preloadedTrackIdRef = useRef<string | null>(null);
+  const crossfadeTriggeredRef = useRef<boolean>(false);
+  const audioSettingsRef = useRef<AudioSettings>(audioSettings);
+  audioSettingsRef.current = audioSettings;
+  const volumeRef = useRef<number>(0.85);
+  const isMutedRef = useRef<boolean>(false);
   const [queue, setQueue] = useState<Track[]>([]);
   const [queueIndex, setQueueIndex] = useState<number>(-1);
   const [history, setHistory] = useState<Track[]>([]);
@@ -843,26 +1033,81 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   queueRef.current = queue;
   const queueIndexRef = useRef(queueIndex);
   queueIndexRef.current = queueIndex;
+  volumeRef.current = volume;
+  isMutedRef.current = isMuted;
+  const telegramTokenRef = useRef(telegramConfig.token);
+  telegramTokenRef.current = telegramConfig.token;
+  const offlineIdsRef = useRef(offlineIds);
+  offlineIdsRef.current = offlineIds;
 
-  // Initialize single Audio element once
+  // Apply Web Audio 5-Band EQ whenever preset or bands change
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audioSettings.eqPreset !== 'off') {
+      if (!eqChainRef.current) eqChainRef.current = new WebAudioEqChain();
+      // Attach on CORS-safe tracks (Telegram, Local, Navidrome, Offline)
+      if (currentTrack && currentTrack.source !== 'itunes') {
+        eqChainRef.current.attach(audio, audioSettings.eqBands);
+      }
+    } else if (eqChainRef.current) {
+      eqChainRef.current.applyBands([0, 0, 0, 0, 0]);
+    }
+  }, [audioSettings.eqPreset, audioSettings.eqBands, currentTrack?.id]);
+
+  // Accumulate Replay listening seconds cleanly while playing
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) return;
+    const interval = window.setInterval(() => {
+      setListeningStats((prev) => ({
+        ...prev,
+        totalSeconds: prev.totalSeconds + 5,
+      }));
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [isPlaying, currentTrack?.id]);
+
+  // Helper to resolve the upcoming track index
+  const getUpcomingTrack = useCallback((q: Track[], idx: number): Track | null => {
+    if (q.length === 0 || idx < 0) return null;
+    if (repeatRef.current === 'one') return q[idx] || null;
+    if (idx + 1 < q.length) return q[idx + 1];
+    if (repeatRef.current === 'all') return q[0];
+    return null;
+  }, []);
+
+  // Initialize Audio element + silent Next-Track Preloader once
   useEffect(() => {
     const audio = new Audio();
     audio.preload = 'auto';
+    audio.crossOrigin = 'anonymous';
     audio.volume = volume;
     audioRef.current = audio;
 
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
-    const onLoadedMetadata = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setDuration(audio.duration);
+    const preloader = new Audio();
+    preloader.preload = 'auto';
+    preloader.muted = true;
+    preloadAudioRef.current = preloader;
+
+    const syncMediaPosition = () => {
+      if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
+        const dur = audio.duration;
+        const pos = audio.currentTime;
+        if (Number.isFinite(dur) && dur > 0 && Number.isFinite(pos) && pos >= 0 && pos <= dur) {
+          try {
+            navigator.mediaSession.setPositionState({
+              duration: dur,
+              playbackRate: audio.playbackRate || 1,
+              position: pos,
+            });
+          } catch {
+            // ignore unsupported browsers
+          }
+        }
       }
-      setIsLoadingAudio(false);
     };
-    const onWaiting = () => setIsLoadingAudio(true);
-    const onCanPlay = () => setIsLoadingAudio(false);
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onEnded = () => {
+
+    const advanceToNext = () => {
       const q = queueRef.current;
       const idx = queueIndexRef.current;
       if (repeatRef.current === 'one') {
@@ -887,6 +1132,77 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         setIsPlaying(false);
       }
     };
+
+    const onTimeUpdate = () => {
+      const pos = audio.currentTime || 0;
+      const dur = audio.duration || 0;
+      setCurrentTime(pos);
+
+      // 1. Preload next track 15s before end for instant gapless-like transition
+      if (dur > 20 && dur - pos <= 15) {
+        const nextT = getUpcomingTrack(queueRef.current, queueIndexRef.current);
+        if (nextT && preloadedTrackIdRef.current !== nextT.id && preloadAudioRef.current) {
+          preloadedTrackIdRef.current = nextT.id;
+          if (offlineIdsRef.current.has(nextT.id)) {
+            getOfflineAudioUrl(nextT.id).then((blobUrl) => {
+              if (blobUrl && preloadAudioRef.current) {
+                preloadAudioRef.current.src = blobUrl;
+                preloadAudioRef.current.load();
+              }
+            });
+          } else if (nextT.source === 'telegram' && nextT.telegramFileId && telegramTokenRef.current) {
+            preloadAudioRef.current.src = buildTelegramStreamUrl(
+              telegramTokenRef.current,
+              nextT.telegramFileId
+            );
+            preloadAudioRef.current.load();
+          } else if (nextT.audioUrl) {
+            preloadAudioRef.current.src = nextT.audioUrl;
+            preloadAudioRef.current.load();
+          }
+        }
+      }
+
+      // 2. Smooth Crossfade ramp-out & early transition when enabled
+      const cf = audioSettingsRef.current.crossfadeSeconds;
+      if (cf > 0 && dur > cf + 4 && !crossfadeTriggeredRef.current) {
+        const remaining = dur - pos;
+        const baseVol = isMutedRef.current ? 0 : volumeRef.current;
+        if (remaining <= cf && remaining > 0.35) {
+          const ratio = Math.max(0.05, remaining / cf);
+          audio.volume = baseVol * ratio;
+          eqChainRef.current?.setFadeGain(ratio, 0.15);
+        } else if (remaining <= 0.35) {
+          crossfadeTriggeredRef.current = true;
+          audio.volume = baseVol;
+          eqChainRef.current?.setFadeGain(1, 0.2);
+          advanceToNext();
+        }
+      }
+    };
+
+    const onLoadedMetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+        syncMediaPosition();
+      }
+      setIsLoadingAudio(false);
+    };
+    const onWaiting = () => setIsLoadingAudio(true);
+    const onCanPlay = () => setIsLoadingAudio(false);
+    const onPlay = () => {
+      setIsPlaying(true);
+      eqChainRef.current?.resume();
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+      syncMediaPosition();
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+      syncMediaPosition();
+    };
+    const onSeeked = () => syncMediaPosition();
+    const onEnded = () => advanceToNext();
     const onError = () => {
       setIsLoadingAudio(false);
       setIsPlaying(false);
@@ -922,22 +1238,26 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     audio.addEventListener('canplay', onCanPlay);
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
+    audio.addEventListener('seeked', onSeeked);
     audio.addEventListener('ended', onEnded);
     audio.addEventListener('error', onError);
 
     return () => {
       audio.pause();
       audio.src = '';
+      preloader.src = '';
+      eqChainRef.current?.dispose();
       audio.removeEventListener('timeupdate', onTimeUpdate);
       audio.removeEventListener('loadedmetadata', onLoadedMetadata);
       audio.removeEventListener('waiting', onWaiting);
       audio.removeEventListener('canplay', onCanPlay);
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('seeked', onSeeked);
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, []);
+  }, [getUpcomingTrack]);
 
   // Load & auto-play when currentTrack changes
   const lastTrackIdRef = useRef<string | null>(null);
@@ -947,14 +1267,58 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (lastTrackIdRef.current === currentTrack.id && audio.src) return;
 
     lastTrackIdRef.current = currentTrack.id;
+    preloadedTrackIdRef.current = null;
+    crossfadeTriggeredRef.current = false;
     setCurrentTime(0);
     setDuration(currentTrack.duration || 0);
     setIsLoadingAudio(true);
 
     delete audio.dataset.fallbackTried;
+    audio.volume = isMutedRef.current ? 0 : volumeRef.current;
 
-    let src = currentTrack.audioUrl;
-    if (currentTrack.source === 'telegram' && currentTrack.telegramFileId) {
+    // Only set crossOrigin="anonymous" for CORS-safe full tracks (keeps iTunes previews compatible too!)
+    audio.crossOrigin = currentTrack.source === 'itunes' ? null : 'anonymous';
+
+    const playResolvedUrl = (srcUrl: string) => {
+      audio.src = srcUrl;
+      // Attach Web Audio EQ only if user enabled an EQ preset & track is CORS-safe
+      if (audioSettingsRef.current.eqPreset !== 'off' && currentTrack.source !== 'itunes') {
+        if (!eqChainRef.current) eqChainRef.current = new WebAudioEqChain();
+        eqChainRef.current.attach(audio, audioSettingsRef.current.eqBands);
+      }
+      // Smooth Crossfade fade-in when enabled
+      const cf = audioSettingsRef.current.crossfadeSeconds;
+      if (cf > 0 && !isMutedRef.current) {
+        const targetVol = volumeRef.current;
+        audio.volume = Math.max(0.05, targetVol * 0.2);
+        eqChainRef.current?.setFadeGain(0.2, 0.05);
+        window.setTimeout(() => {
+          audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+          eqChainRef.current?.setFadeGain(1, Math.min(1.5, cf * 0.4));
+        }, 120);
+      }
+      audio.play().catch((err) => {
+        setIsPlaying(false);
+        setIsLoadingAudio(false);
+        if (err && err.name !== 'AbortError') {
+          showToast('Cliquez sur Lecture pour démarrer le son.');
+        }
+      });
+    };
+
+    // Priority 1: Offline cached audio (0ms instant start, works in Airplane mode!)
+    if (offlineIdsRef.current.has(currentTrack.id)) {
+      getOfflineAudioUrl(currentTrack.id).then((offlineUrl) => {
+        if (lastTrackIdRef.current !== currentTrack.id) return;
+        if (offlineUrl) {
+          playResolvedUrl(offlineUrl);
+        } else if (currentTrack.source === 'telegram' && currentTrack.telegramFileId && telegramConfig.token) {
+          playResolvedUrl(buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId));
+        } else if (currentTrack.audioUrl) {
+          playResolvedUrl(currentTrack.audioUrl);
+        }
+      });
+    } else if (currentTrack.source === 'telegram' && currentTrack.telegramFileId) {
       if (!telegramConfig.token) {
         setIsLoadingAudio(false);
         setIsPlaying(false);
@@ -962,29 +1326,41 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       // Synchronous streaming URL preserves Safari/iOS click gesture & returns proper audio/mpeg MIME type
-      src = buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId);
+      playResolvedUrl(buildTelegramStreamUrl(telegramConfig.token, currentTrack.telegramFileId));
+    } else {
+      playResolvedUrl(currentTrack.audioUrl);
     }
 
-    audio.src = src;
-    audio.play().catch((err) => {
-      setIsPlaying(false);
-      setIsLoadingAudio(false);
-      if (err && err.name !== 'AbortError') {
-        showToast('Cliquez sur Lecture pour démarrer le son.');
-      }
-    });
-
-    // Record in history & recently played
+    // Record in history, recently played & Replay listening stats
     setHistory((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 40));
     setRecentlyPlayed((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 30));
 
-    // Update browser/OS Media Session (macOS Now Playing widget!)
+    const primaryArtist = stripFeaturing(currentTrack.artist) || currentTrack.artist;
+    setListeningStats((prev) => ({
+      ...prev,
+      totalPlays: prev.totalPlays + 1,
+      trackPlays: {
+        ...prev.trackPlays,
+        [currentTrack.id]: (prev.trackPlays[currentTrack.id] || 0) + 1,
+      },
+      artistPlays: {
+        ...prev.artistPlays,
+        [primaryArtist]: (prev.artistPlays[primaryArtist] || 0) + 1,
+      },
+    }));
+
+    // Update browser/iOS Lock Screen Media Session
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
         album: currentTrack.album,
-        artwork: currentTrack.artworkUrl ? [{ src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+        artwork: currentTrack.artworkUrl
+          ? [
+              { src: currentTrack.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
+              { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
+            ]
+          : [],
       });
     }
   }, [currentTrack, telegramConfig.token, showToast]);
@@ -1161,20 +1537,48 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const reorderQueue = useCallback((fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    setQueue((prev) => {
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length) {
+        return prev;
+      }
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIndex, 1);
+      copy.splice(toIndex, 0, moved);
+      return copy;
+    });
+  }, []);
+
   const clearUpcomingQueue = useCallback(() => {
     setQueue((prev) => (queueIndex >= 0 ? prev.slice(0, queueIndex + 1) : []));
     showToast("File d'attente effacée");
   }, [queueIndex, showToast]);
 
-  // Wire up MediaSession & Keyboard Shortcuts
+  // Wire up full iOS Lock Screen & AirPods MediaSession handlers (including seekto/seekforward/seekbackward)
   useEffect(() => {
     if ('mediaSession' in navigator) {
       navigator.mediaSession.setActionHandler('play', togglePlay);
       navigator.mediaSession.setActionHandler('pause', togglePlay);
       navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
       navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
+      try {
+        navigator.mediaSession.setActionHandler('seekto', (details) => {
+          if (typeof details.seekTime === 'number') seekTo(details.seekTime);
+        });
+        navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+          const cur = audioRef.current?.currentTime || 0;
+          seekTo(Math.max(0, cur - (details.seekOffset || 15)));
+        });
+        navigator.mediaSession.setActionHandler('seekforward', (details) => {
+          const cur = audioRef.current?.currentTime || 0;
+          seekTo(cur + (details.seekOffset || 15));
+        });
+      } catch {
+        // ignore unsupported seek handlers
+      }
     }
-  }, [togglePlay, prevTrack, nextTrack]);
+  }, [togglePlay, prevTrack, nextTrack, seekTo]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1256,7 +1660,22 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     addToQueueNext,
     addToQueueEnd,
     removeFromQueue,
+    reorderQueue,
     clearUpcomingQueue,
+    audioSettings,
+    updateAudioSettings,
+    audioSettingsOpen,
+    setAudioSettingsOpen,
+    offlineIds,
+    downloadingIds,
+    downloadTrackOffline,
+    downloadTracksOffline,
+    deleteOfflineTrack,
+    clearOfflineCache,
+    editingTrack,
+    setEditingTrack,
+    updateTrackMetadata,
+    listeningStats,
     localTracks,
     telegramTracks,
     savedTracks,

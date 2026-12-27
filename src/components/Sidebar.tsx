@@ -15,12 +15,15 @@ import {
   Search,
   Send,
   Server,
+  SlidersHorizontal,
   Sun,
+  Trophy,
   Users,
   X,
 } from 'lucide-react';
 import type { NavSection } from '../types/music';
 import { useMusic } from '../context/MusicContext';
+import { PlaylistArtwork } from './PlaylistArtwork';
 
 export function Sidebar() {
   const {
@@ -32,12 +35,15 @@ export function Sidebar() {
     toggleTheme,
     playlists,
     createPlaylist,
+    getTrackById,
     localTracks,
     telegramTracks,
     telegramConfig,
     mediaServerConfig,
     serverAlbums,
     favoriteIds,
+    audioSettings,
+    setAudioSettingsOpen,
     mobileMenuOpen,
     setMobileMenuOpen,
   } = useMusic();
@@ -65,6 +71,7 @@ export function Sidebar() {
     { id: 'home', label: 'Accueil', icon: <Home className="w-[17px] h-[17px]" /> },
     { id: 'browse', label: 'Nouveau', icon: <Compass className="w-[17px] h-[17px]" /> },
     { id: 'radio', label: 'Radio', icon: <Radio className="w-[17px] h-[17px]" /> },
+    { id: 'replay', label: 'Replay', icon: <Trophy className="w-[17px] h-[17px]" /> },
   ];
 
   const libraryItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -297,6 +304,9 @@ export function Sidebar() {
           <div className="space-y-0.5">
             {playlists.map((pl) => {
               const active = nav.section === 'playlist' && nav.playlistId === pl.id;
+              const plTracks = pl.trackIds
+                .map((id) => getTrackById(id))
+                .filter((t): t is NonNullable<typeof t> => Boolean(t));
               return (
                 <button
                   key={pl.id}
@@ -304,15 +314,13 @@ export function Sidebar() {
                   onClick={() => navigate({ section: 'playlist', playlistId: pl.id })}
                   className={navItemClass(active)}
                 >
-                  <span
-                    className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center shrink-0 overflow-hidden"
-                    style={{ background: pl.gradient }}
-                  >
-                    {pl.coverUrl ? (
-                      <img src={pl.coverUrl} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <ListMusic className="w-3 h-3 text-white" />
-                    )}
+                  <span className="w-[18px] h-[18px] rounded-[4px] overflow-hidden shrink-0">
+                    <PlaylistArtwork
+                      tracks={plTracks}
+                      gradient={pl.gradient}
+                      coverUrl={pl.coverUrl}
+                      size="xs"
+                    />
                   </span>
                   <span className="flex-1 text-left truncate">{pl.name}</span>
                   {pl.trackIds.length > 0 && (
@@ -336,8 +344,22 @@ export function Sidebar() {
         </div>
       </nav>
 
-      {/* Bottom Theme Toggle */}
-      <div className="p-3 border-t border-[var(--am-border)] flex items-center justify-between">
+      {/* Bottom Audio Settings & Theme Toggle */}
+      <div className="p-2.5 border-t border-[var(--am-border)] space-y-1">
+        <button
+          type="button"
+          onClick={() => setAudioSettingsOpen(true)}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium text-[var(--am-text-secondary)] hover:text-[var(--am-text)] hover:bg-[var(--am-bg-hover)] transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[var(--am-accent)]" />
+            <span>Égaliseur &amp; Audio</span>
+          </span>
+          {(audioSettings.eqPreset !== 'off' || audioSettings.crossfadeSeconds > 0) && (
+            <span className="w-2 h-2 rounded-full bg-[var(--am-accent)]" />
+          )}
+        </button>
+
         <button
           type="button"
           onClick={toggleTheme}

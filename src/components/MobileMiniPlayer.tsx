@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import {
   Home,
   Library,
@@ -13,6 +14,7 @@ import { useMusic } from '../context/MusicContext';
 
 const LIBRARY_SECTIONS: NavSection[] = [
   'library_hub',
+  'replay',
   'recent',
   'artists',
   'albums',
@@ -33,9 +35,44 @@ export function MobileMiniPlayer() {
     isLoadingAudio,
     togglePlay,
     nextTrack,
+    prevTrack,
     nowPlayingOpen,
     setNowPlayingOpen,
   } = useMusic();
+
+  // Smooth horizontal swipe on the mini-player (Left = Next, Right = Previous, exact iOS Apple Music gesture!)
+  const [swipeX, setSwipeX] = useState(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const swipedRef = useRef(false);
+
+  const handleMiniTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+    swipedRef.current = false;
+  };
+
+  const handleMiniTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartRef.current) return;
+    const t = e.touches[0];
+    if (!t) return;
+    const dx = t.clientX - touchStartRef.current.x;
+    const dy = t.clientY - touchStartRef.current.y;
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+      swipedRef.current = true;
+      setSwipeX(Math.max(-68, Math.min(68, dx * 0.55)));
+    }
+  };
+
+  const handleMiniTouchEnd = () => {
+    if (swipeX <= -30) {
+      nextTrack();
+    } else if (swipeX >= 30) {
+      prevTrack();
+    }
+    setSwipeX(0);
+    touchStartRef.current = null;
+  };
 
   const isLibraryActive = LIBRARY_SECTIONS.includes(nav.section);
 
@@ -84,11 +121,20 @@ export function MobileMiniPlayer() {
       style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
     >
       <div className="max-w-[440px] mx-auto space-y-2.5">
-        {/* Floating iOS 26 Liquid Glass Mini-Player Pill */}
+        {/* Floating iOS 26 Liquid Glass Mini-Player Pill (Swipe Left/Right to skip tracks!) */}
         {currentTrack && (
           <div
-            onClick={() => setNowPlayingOpen(true)}
-            className="am-liquid-glass am-miniplayer-enter pointer-events-auto rounded-full pl-2.5 pr-3 py-2 flex items-center gap-3 cursor-pointer active:scale-[0.97] transition-transform duration-150"
+            onClick={() => {
+              if (!swipedRef.current) setNowPlayingOpen(true);
+            }}
+            onTouchStart={handleMiniTouchStart}
+            onTouchMove={handleMiniTouchMove}
+            onTouchEnd={handleMiniTouchEnd}
+            style={{
+              transform: swipeX !== 0 ? `translate3d(${swipeX}px, 0, 0)` : undefined,
+              transition: swipeX !== 0 ? 'none' : 'transform 260ms cubic-bezier(0.32, 0.72, 0, 1)',
+            }}
+            className="am-liquid-glass am-miniplayer-enter pointer-events-auto rounded-full pl-2.5 pr-3 py-2 flex items-center gap-3 cursor-pointer active:scale-[0.97]"
           >
             <img
               src={currentTrack.artworkUrl}

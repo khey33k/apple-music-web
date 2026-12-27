@@ -21,6 +21,9 @@ import { AlbumDetailView, ArtistDetailView } from './views/DetailViews';
 import { TelegramBridgeView } from './views/TelegramBridgeView';
 import { MediaServerView } from './views/MediaServerView';
 import { MobileLibraryHubView } from './views/MobileLibraryHubView';
+import { ReplayView } from './views/ReplayView';
+import { EditTrackModal } from './components/EditTrackModal';
+import { AudioSettingsModal } from './components/AudioSettingsModal';
 
 const ROOT_MOBILE_SECTIONS = new Set(['home', 'radio', 'library_hub', 'search']);
 
@@ -50,6 +53,8 @@ function AppShell() {
         return <SearchView />;
       case 'library_hub':
         return <MobileLibraryHubView />;
+      case 'replay':
+        return <ReplayView />;
       case 'recent':
         return <LibrarySongsView mode="recent" />;
       case 'songs':
@@ -83,7 +88,7 @@ function AppShell() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden bg-black relative"
+      className="fixed inset-0 w-full h-full overflow-hidden bg-[var(--am-bg)]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -154,6 +159,10 @@ function AppShell() {
 
       {/* Full-Screen Immersive Now Playing + Synced Lyrics */}
       <NowPlayingOverlay />
+
+      {/* Track Metadata Editor & Audio Settings (EQ + Crossfade + Offline) */}
+      <EditTrackModal />
+      <AudioSettingsModal />
 
       {/* Global Drag & Drop Audio Overlay */}
       {isDraggingFiles && (
