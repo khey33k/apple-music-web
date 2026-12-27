@@ -60,6 +60,7 @@
 
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -74,6 +75,8 @@ body,
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
 }
 
 /* Apple-style Glass Vibrancy */
@@ -145,8 +148,10 @@ input[type="range"].am-ios-scrubber:active::-webkit-slider-thumb {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 
-/* Subtle Apple Scrollbars */
+/* Subtle Apple Scrollbars & Smooth iOS Momentum Scrolling */
 .am-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
@@ -226,15 +231,83 @@ input[type="range"].am-slider:hover::-webkit-slider-thumb {
 .am-eq-bar-3 { animation: am-eq-3 0.95s ease-in-out infinite; }
 .am-eq-bar-4 { animation: am-eq-4 0.78s ease-in-out infinite; }
 
-/* Ambient Mesh Drift in Full-Screen Player */
+/* Ambient Mesh Drift in Full-Screen Player (GPU composited on small 100px art for 60/120fps) */
 @keyframes am-ambient-drift {
-  0% { transform: scale(1.22) translate3d(0%, 0%, 0) rotate(0deg); }
-  50% { transform: scale(1.32) translate3d(-3%, 2%, 0) rotate(6deg); }
-  100% { transform: scale(1.22) translate3d(0%, 0%, 0) rotate(0deg); }
+  0% { transform: scale(1.35) translate3d(0%, 0%, 0); }
+  50% { transform: scale(1.48) translate3d(-3%, 2%, 0); }
+  100% { transform: scale(1.35) translate3d(0%, 0%, 0); }
 }
 
 .am-ambient-bg {
-  animation: am-ambient-drift 26s ease-in-out infinite;
+  animation: am-ambient-drift 28s ease-in-out infinite;
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+/* Official Apple iOS Sheet & View Spring Curves */
+.am-ios-spring {
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes am-view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.am-view-enter {
+  animation: am-view-enter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes am-fade-scale {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.am-fade-scale {
+  animation: am-fade-scale 0.26s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes am-miniplayer-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.am-miniplayer-enter {
+  animation: am-miniplayer-enter 0.34s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes am-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 10px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+
+.am-toast-in {
+  animation: am-toast-in 0.24s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 .tabular-nums {

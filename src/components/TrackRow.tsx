@@ -32,7 +32,7 @@ export function TrackRow({
   return (
     <div
       onClick={() => playTrack(track, contextQueue)}
-      className={`group flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors select-none ${
+      className={`group flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-all duration-150 active:scale-[0.985] select-none ${
         isCurrent
           ? 'bg-[var(--am-accent-soft)]'
           : zebra && index % 2 === 1

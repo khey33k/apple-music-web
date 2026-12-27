@@ -54,7 +54,10 @@ export function AlbumCard({ album, onPlayAlbum }: AlbumCardProps) {
   };
 
   return (
-    <div onClick={handleOpen} className="group cursor-pointer select-none flex flex-col">
+    <div
+      onClick={handleOpen}
+      className="group cursor-pointer select-none flex flex-col active:scale-[0.96] transition-transform duration-150"
+    >
       <div
         className="relative aspect-square w-full rounded-[10px] overflow-hidden bg-[var(--am-bg-subtle)] transition-transform duration-300 group-hover:scale-[1.015]"
         style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.09)' }}

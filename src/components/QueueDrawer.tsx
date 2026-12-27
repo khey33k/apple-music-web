@@ -21,12 +21,18 @@ export function QueueDrawer() {
 
   const [tab, setTab] = useState<'upnext' | 'history'>('upnext');
 
-  if (!queueOpen) return null;
-
   const upcoming = queueIndex >= 0 ? queue.slice(queueIndex + 1) : [];
 
   return (
-    <aside className="am-glass-sidebar w-[310px] sm:w-[330px] h-full border-l border-[var(--am-border)] flex flex-col shrink-0 z-20">
+    <aside
+      aria-hidden={!queueOpen}
+      className={`am-glass-sidebar h-full border-l border-[var(--am-border)] flex flex-col shrink-0 z-20 overflow-hidden am-ios-spring transition-[width,opacity] duration-300 ${
+        queueOpen
+          ? 'w-[310px] sm:w-[330px] opacity-100'
+          : 'w-0 opacity-0 border-l-0 pointer-events-none'
+      }`}
+    >
+      <div className="w-[310px] sm:w-[330px] h-full flex flex-col">
       {/* Header with Apple Segmented Control */}
       <div className="p-3.5 border-b border-[var(--am-border)] space-y-3">
         <div className="flex items-center justify-between">
@@ -192,6 +198,7 @@ export function QueueDrawer() {
             )}
           </div>
         )}
+      </div>
       </div>
     </aside>
   );

@@ -33,6 +33,7 @@ export function MobileMiniPlayer() {
     isLoadingAudio,
     togglePlay,
     nextTrack,
+    nowPlayingOpen,
     setNowPlayingOpen,
   } = useMusic();
 
@@ -77,7 +78,9 @@ export function MobileMiniPlayer() {
 
   return (
     <div
-      className="md:hidden fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pointer-events-none"
+      className={`md:hidden fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pointer-events-none am-ios-spring transition-[transform,opacity] duration-[340ms] ${
+        nowPlayingOpen ? 'translate-y-8 opacity-0' : 'translate-y-0 opacity-100'
+      }`}
       style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
     >
       <div className="max-w-[440px] mx-auto space-y-2.5">
@@ -85,7 +88,7 @@ export function MobileMiniPlayer() {
         {currentTrack && (
           <div
             onClick={() => setNowPlayingOpen(true)}
-            className="am-liquid-glass pointer-events-auto rounded-full pl-2.5 pr-3 py-2 flex items-center gap-3 cursor-pointer active:scale-[0.985] transition-transform"
+            className="am-liquid-glass am-miniplayer-enter pointer-events-auto rounded-full pl-2.5 pr-3 py-2 flex items-center gap-3 cursor-pointer active:scale-[0.97] transition-transform duration-150"
           >
             <img
               src={currentTrack.artworkUrl}
