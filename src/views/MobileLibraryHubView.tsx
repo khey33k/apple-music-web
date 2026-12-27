@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   ChevronRight,
+  Cloud,
   Disc3,
   HardDrive,
   Heart,
@@ -31,6 +32,8 @@ export function MobileLibraryHubView() {
     createPlaylist,
     playQueue,
     setAudioSettingsOpen,
+    cloudUser,
+    setCloudSyncOpen,
     theme,
     toggleTheme,
   } = useMusic();
@@ -194,6 +197,22 @@ export function MobileLibraryHubView() {
             </div>
 
             <div className="rounded-2xl bg-[var(--am-bg-subtle)] border border-[var(--am-border)] divide-y divide-[var(--am-border)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setCloudSyncOpen(true);
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:bg-[var(--am-bg-hover)] cursor-pointer"
+              >
+                <Cloud className="w-4 h-4 text-[var(--am-accent)] shrink-0" />
+                <span className="flex-1 text-[15px] font-medium">
+                  {cloudUser ? 'Synchro Cloud (Connecté)' : 'Synchro Cloud (Compte)'}
+                </span>
+                {cloudUser && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />}
+                <ChevronRight className="w-4 h-4 text-[var(--am-text-tertiary)]" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => {

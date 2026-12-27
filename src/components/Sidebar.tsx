@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Clock,
+  Cloud,
   Compass,
   Disc3,
   FolderPlus,
@@ -45,6 +46,8 @@ export function Sidebar() {
     favoriteIds,
     audioSettings,
     setAudioSettingsOpen,
+    cloudUser,
+    setCloudSyncOpen,
     mobileMenuOpen,
     setMobileMenuOpen,
   } = useMusic();
@@ -322,6 +325,18 @@ export function Sidebar() {
 
           {settingsMenuOpen && (
             <div className="am-glass-popover absolute left-0 right-0 bottom-full mb-1.5 z-40 rounded-xl p-1.5 space-y-0.5 text-[12.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setCloudSyncOpen(true);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[var(--am-bg-hover)] text-left cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5 text-[var(--am-accent)]" />
+                <span className="flex-1 truncate">Synchro Cloud</span>
+                {cloudUser && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+              </button>
               <button
                 type="button"
                 onClick={() => {

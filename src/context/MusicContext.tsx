@@ -53,6 +53,15 @@ import {
   verifyTelegramBot,
 } from '../services/telegramBridge';
 import { PLAYLIST_GRADIENTS } from '../utils/format';
+import { supabase } from '../services/supabaseClient';
+import {
+  deleteCloudPlaylist,
+  deleteCloudTrack,
+  fetchCloudLibrary,
+  pushCloudLibraryState,
+  pushCloudPlaylists,
+  pushCloudTracks,
+} from '../services/cloudSync';
 
 const FAVORITES_KEY = 'am_favorites_v1';
 const SAVED_TRACKS_KEY = 'am_saved_tracks_v1';
@@ -162,6 +171,18 @@ interface MusicContextValue {
   setSleepTimerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSleepTimerMinutes: (minutes: number | null) => void;
   setSleepTimerAtEndOfTrack: () => void;
+
+  // Cloud Sync (Supabase Auth + Postgres RLS)
+  cloudUser: { id: string; email: string } | null;
+  cloudSyncOpen: boolean;
+  setCloudSyncOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isCloudSyncing: boolean;
+  lastCloudSyncAt: number | null;
+  cloudSyncError: string | null;
+  signInCloud: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
+  signUpCloud: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
+  signOutCloud: () => Promise<void>;
+  syncCloudNow: () => Promise<void>;
 
   // Replay Listening Stats
   listeningStats: ListeningStats;
@@ -512,7 +533,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         saveTelegramTracks(next);
         return next;
       });
-      showToast('Morceau Telegram retiré de la liste');
+      if (cloudUserIdRef.current) {
+        deleteCloudTrack(cloudUserIdRef.current, trackId).catch(() => {});
+      }
+      showToast('Morceau retiré de la bibliothèque');
     },
     [showToast]
   );
@@ -727,6 +751,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const deletePlaylist = useCallback(
     (playlistId: string) => {
       setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      if (cloudUserIdRef.current) {
+        deleteCloudPlaylist(cloudUserIdRef.current, playlistId).catch(() => {});
+      }
       if (nav.section === 'playlist' && nav.playlistId === playlistId) {
         navigate({ section: 'home' });
       }
@@ -1067,6 +1094,292 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     },
     [showToast]
   );
+
+  // ========================
+  // CLOUD SYNC (Supabase Auth + Postgres RLS Bidirectional Sync)
+  // ========================
+  const [cloudUser, setCloudUser] = useState<{ id: string; email: string } | null>(null);
+  const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+
+  const cloudUserIdRef = useRef<string | null>(null);
+  cloudUserIdRef.current = cloudUser?.id ?? null;
+  const isPullingCloudRef = useRef(false);
+  const initialCloudSyncDoneRef = useRef<string | null>(null);
+
+  // Refs for latest local data during bidirectional cloud merge
+  const telegramTracksRef = useRef(telegramTracks);
+  telegramTracksRef.current = telegramTracks;
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
+  const favoriteIdsArrRef = useRef(favoriteIdsArr);
+  favoriteIdsArrRef.current = favoriteIdsArr;
+  const listeningStatsRef = useRef(listeningStats);
+  listeningStatsRef.current = listeningStats;
+  const telegramConfigRef = useRef(telegramConfig);
+  telegramConfigRef.current = telegramConfig;
+
+  const runCloudSync = useCallback(
+    async (userId: string, silent = false) => {
+      if (isPullingCloudRef.current) return;
+      isPullingCloudRef.current = true;
+      setIsCloudSyncing(true);
+      setCloudSyncError(null);
+
+      try {
+        const cloud = await fetchCloudLibrary(userId);
+
+        // 1. Merge Tracks (union by id; prefer non-generic album/artist metadata)
+        const trackMap = new Map<string, Track>();
+        for (const t of cloud.tracks) {
+          trackMap.set(t.id, t);
+        }
+        for (const localT of telegramTracksRef.current) {
+          const existing = trackMap.get(localT.id);
+          if (!existing) {
+            trackMap.set(localT.id, localT);
+          } else {
+            const localBetterAlbum = isGenericAlbum(existing.album) && !isGenericAlbum(localT.album);
+            const localBetterArtist = isGenericArtist(existing.artist) && !isGenericArtist(localT.artist);
+            if (localBetterAlbum || localBetterArtist) {
+              trackMap.set(localT.id, localT);
+            }
+          }
+        }
+        const mergedTracks = Array.from(trackMap.values()).sort(
+          (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
+        );
+
+        // 2. Merge Playlists (union by id + merge trackIds)
+        const plMap = new Map<string, Playlist>();
+        for (const p of cloud.playlists) {
+          plMap.set(p.id, p);
+        }
+        for (const lp of playlistsRef.current) {
+          const existing = plMap.get(lp.id);
+          if (!existing) {
+            // Skip empty default playlist if cloud already has playlists
+            if (lp.id === 'pl-favorites-mix' && lp.trackIds.length === 0 && cloud.playlists.length > 0) {
+              continue;
+            }
+            plMap.set(lp.id, lp);
+          } else {
+            const mergedIds = Array.from(new Set([...existing.trackIds, ...lp.trackIds]));
+            plMap.set(lp.id, { ...existing, trackIds: mergedIds });
+          }
+        }
+        const mergedPlaylists = Array.from(plMap.values());
+
+        // 3. Merge Favorites (union)
+        const mergedFavs = Array.from(
+          new Set([...cloud.favoriteIds, ...favoriteIdsArrRef.current])
+        );
+
+        // 4. Merge Listening Stats (max counters)
+        const localStats = listeningStatsRef.current;
+        const cStats = cloud.listeningStats;
+        const mergedTrackPlays: Record<string, number> = { ...(cStats?.trackPlays || {}) };
+        for (const [k, v] of Object.entries(localStats.trackPlays || {})) {
+          mergedTrackPlays[k] = Math.max(mergedTrackPlays[k] || 0, v);
+        }
+        const mergedArtistPlays: Record<string, number> = { ...(cStats?.artistPlays || {}) };
+        for (const [k, v] of Object.entries(localStats.artistPlays || {})) {
+          mergedArtistPlays[k] = Math.max(mergedArtistPlays[k] || 0, v);
+        }
+        const mergedStats: ListeningStats = {
+          totalSeconds: Math.max(cStats?.totalSeconds || 0, localStats.totalSeconds || 0),
+          totalPlays: Math.max(cStats?.totalPlays || 0, localStats.totalPlays || 0),
+          trackPlays: mergedTrackPlays,
+          artistPlays: mergedArtistPlays,
+        };
+
+        // 5. Merge Telegram Config (preserve active token from either local or cloud)
+        const localCfg = telegramConfigRef.current;
+        const cloudCfg = cloud.telegramConfig || {};
+        const mergedCfg: TelegramBotConfig = {
+          ...localCfg,
+          ...cloudCfg,
+          token: localCfg.token || cloudCfg.token || '',
+          botUsername: localCfg.botUsername || cloudCfg.botUsername,
+          botName: localCfg.botName || cloudCfg.botName,
+          userChatId: localCfg.userChatId || cloudCfg.userChatId,
+          userChatLabel: localCfg.userChatLabel || cloudCfg.userChatLabel,
+          lastUpdateId: Math.max(localCfg.lastUpdateId || 0, cloudCfg.lastUpdateId || 0) || undefined,
+          detectedChannels:
+            (localCfg.detectedChannels?.length || 0) >= (cloudCfg.detectedChannels?.length || 0)
+              ? localCfg.detectedChannels
+              : cloudCfg.detectedChannels,
+          autoEnrichArtwork: localCfg.autoEnrichArtwork ?? true,
+        };
+
+        // Apply merged state locally
+        saveTelegramTracks(mergedTracks);
+        setTelegramTracks(mergedTracks);
+        if (mergedPlaylists.length > 0) setPlaylists(mergedPlaylists);
+        setFavoriteIdsArr(mergedFavs);
+        setListeningStats(mergedStats);
+        saveTelegramConfig(mergedCfg);
+        setTelegramConfig(mergedCfg);
+
+        // Push merged state back up to Supabase so cloud has everything
+        await Promise.all([
+          pushCloudTracks(userId, mergedTracks),
+          pushCloudPlaylists(userId, mergedPlaylists),
+          pushCloudLibraryState(userId, {
+            favoriteIds: mergedFavs,
+            listeningStats: mergedStats,
+            telegramConfig: mergedCfg,
+          }),
+        ]);
+
+        initialCloudSyncDoneRef.current = userId;
+        setLastCloudSyncAt(Date.now());
+        if (!silent) {
+          showToast(`Synchronisé avec le cloud (${mergedTracks.length} morceaux)`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur de synchronisation cloud';
+        setCloudSyncError(msg);
+        if (!silent) showToast(`Synchro impossible : ${msg}`);
+      } finally {
+        setIsCloudSyncing(false);
+        window.setTimeout(() => {
+          isPullingCloudRef.current = false;
+        }, 600);
+      }
+    },
+    [showToast]
+  );
+
+  // Listen to Supabase Auth session on mount & auth state changes
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const u = data.session?.user;
+      if (u?.id && u.email) {
+        setCloudUser({ id: u.id, email: u.email });
+        runCloudSync(u.id, true);
+      }
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      const u = session?.user;
+      if (u?.id && u.email) {
+        setCloudUser({ id: u.id, email: u.email });
+        if (initialCloudSyncDoneRef.current !== u.id) {
+          runCloudSync(u.id, false);
+        }
+      } else {
+        setCloudUser(null);
+        initialCloudSyncDoneRef.current = null;
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [runCloudSync]);
+
+  // Debounced auto-push whenever local library, playlists, favorites, stats, or bot config change
+  useEffect(() => {
+    const uid = cloudUser?.id;
+    if (!uid || initialCloudSyncDoneRef.current !== uid || isPullingCloudRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (isPullingCloudRef.current || !cloudUserIdRef.current) return;
+      Promise.all([
+        pushCloudTracks(uid, telegramTracks),
+        pushCloudPlaylists(uid, playlists),
+        pushCloudLibraryState(uid, {
+          favoriteIds: favoriteIdsArr,
+          listeningStats,
+          telegramConfig,
+        }),
+      ])
+        .then(() => {
+          setLastCloudSyncAt(Date.now());
+          setCloudSyncError(null);
+        })
+        .catch(() => {
+          // silent background retry on next change or foreground resume
+        });
+    }, 2000);
+
+    return () => window.clearTimeout(timer);
+  }, [cloudUser?.id, telegramTracks, playlists, favoriteIdsArr, listeningStats, telegramConfig]);
+
+  // Refresh from cloud when returning to foreground after >45s
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState !== 'visible') return;
+      const uid = cloudUserIdRef.current;
+      if (!uid) return;
+      if (!lastCloudSyncAt || Date.now() - lastCloudSyncAt > 45_000) {
+        runCloudSync(uid, true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [lastCloudSyncAt, runCloudSync]);
+
+  const signInCloud = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; message: string }> => {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        return {
+          ok: false,
+          message:
+            error.message === 'Invalid login credentials'
+              ? 'E-mail ou mot de passe incorrect.'
+              : error.message === 'Email not confirmed'
+              ? 'Confirme d’abord ton adresse e-mail via le lien reçu dans ta boîte mail.'
+              : error.message,
+        };
+      }
+      if (data.user?.id && data.user.email) {
+        setCloudUser({ id: data.user.id, email: data.user.email });
+        await runCloudSync(data.user.id, false);
+      }
+      return { ok: true, message: 'Connecté et synchronisé !' };
+    },
+    [runCloudSync]
+  );
+
+  const signUpCloud = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; message: string }> => {
+      const { data, error } = await supabase.auth.signUp({ email, password });
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      if (data.session?.user?.id && data.session.user.email) {
+        setCloudUser({ id: data.session.user.id, email: data.session.user.email });
+        await runCloudSync(data.session.user.id, false);
+        return { ok: true, message: 'Compte créé et bibliothèque synchronisée !' };
+      }
+      return {
+        ok: true,
+        message: 'Compte créé ! Vérifie ta boîte mail pour confirmer le lien puis connecte-toi.',
+      };
+    },
+    [runCloudSync]
+  );
+
+  const signOutCloud = useCallback(async () => {
+    await supabase.auth.signOut();
+    setCloudUser(null);
+    initialCloudSyncDoneRef.current = null;
+    setLastCloudSyncAt(null);
+    showToast('Déconnecté de la synchro cloud');
+  }, [showToast]);
+
+  const syncCloudNow = useCallback(async () => {
+    if (!cloudUserIdRef.current) return;
+    await runCloudSync(cloudUserIdRef.current, false);
+  }, [runCloudSync]);
 
   // ========================
   // AUDIO PLAYER ENGINE (Native AVPlayer Background-Safe on iOS + Dual-Deck AutoMix DJ on Desktop/Android)
@@ -2347,6 +2660,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setSleepTimerOpen,
     setSleepTimerMinutes,
     setSleepTimerAtEndOfTrack,
+    cloudUser,
+    cloudSyncOpen,
+    setCloudSyncOpen,
+    isCloudSyncing,
+    lastCloudSyncAt,
+    cloudSyncError,
+    signInCloud,
+    signUpCloud,
+    signOutCloud,
+    syncCloudNow,
     listeningStats,
     localTracks,
     telegramTracks,
