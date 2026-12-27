@@ -65,7 +65,7 @@ export function TopPlayerBar() {
   };
 
   return (
-    <header className="am-glass-topbar h-[54px] border-b border-[var(--am-border)] px-3 md:px-4 flex items-center justify-between gap-3 shrink-0 z-30 select-none">
+    <header className="hidden md:flex am-glass-topbar h-[54px] border-b border-[var(--am-border)] px-3 md:px-4 items-center justify-between gap-3 shrink-0 z-30 select-none">
       {/* Left: Mobile menu + Back + Transport controls */}
       <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
         <button

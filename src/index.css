@@ -48,6 +48,16 @@
   color-scheme: dark;
 }
 
+/* True OLED black on iPhone/mobile dark mode like native iOS Apple Music */
+@media (max-width: 767px) {
+  .dark {
+    --am-bg: #000000;
+    --am-bg-elevated: #1c1c1e;
+    --am-bg-subtle: #141416;
+    --am-border: rgba(255, 255, 255, 0.11);
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -85,6 +95,54 @@ body,
   -webkit-backdrop-filter: saturate(200%) blur(32px);
   border: 1px solid var(--am-border);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+}
+
+/* iOS 26 Liquid Glass Floating Pills (Mini-Player & Bottom Tab Bar) */
+.am-liquid-glass {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: saturate(220%) blur(32px);
+  -webkit-backdrop-filter: saturate(220%) blur(32px);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.dark .am-liquid-glass {
+  background: rgba(34, 34, 38, 0.66);
+  backdrop-filter: saturate(220%) blur(34px);
+  -webkit-backdrop-filter: saturate(220%) blur(34px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* iOS Thick Translucent Progress Bar (No knob until touched) */
+input[type="range"].am-ios-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].am-ios-scrubber::-webkit-slider-runnable-track {
+  height: 7px;
+  border-radius: 999px;
+}
+input[type="range"].am-ios-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0px;
+  height: 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: width 0.15s ease, height 0.15s ease;
+}
+input[type="range"].am-ios-scrubber:active::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -3.5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 
 /* Subtle Apple Scrollbars */

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { UploadCloud } from 'lucide-react';
+import { ChevronLeft, UploadCloud } from 'lucide-react';
 import { MusicProvider, useMusic } from './context/MusicContext';
 import { Sidebar } from './components/Sidebar';
 import { TopPlayerBar } from './components/TopPlayerBar';
@@ -20,15 +20,20 @@ import {
 import { AlbumDetailView, ArtistDetailView } from './views/DetailViews';
 import { TelegramBridgeView } from './views/TelegramBridgeView';
 import { MediaServerView } from './views/MediaServerView';
+import { MobileLibraryHubView } from './views/MobileLibraryHubView';
+
+const ROOT_MOBILE_SECTIONS = new Set(['home', 'radio', 'library_hub', 'search']);
 
 function AppShell() {
-  const { nav, handleImportFiles, toastMessage } = useMusic();
+  const { nav, goBack, canGoBack, navigate, handleImportFiles, toastMessage } = useMusic();
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
   }, [nav.section, nav.playlistId, nav.albumId, nav.artistName]);
+
+  const showMobileBackBar = !ROOT_MOBILE_SECTIONS.has(nav.section);
 
   const renderMainView = () => {
     switch (nav.section) {
@@ -40,6 +45,8 @@ function AppShell() {
         return <RadioView />;
       case 'search':
         return <SearchView />;
+      case 'library_hub':
+        return <MobileLibraryHubView />;
       case 'recent':
         return <LibrarySongsView mode="recent" />;
       case 'songs':
@@ -96,11 +103,30 @@ function AppShell() {
 
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Authentic macOS Apple Music Top Transport + LCD Bar */}
+        {/* Authentic macOS Apple Music Top Transport + LCD Bar (Desktop/Tablet >= md) */}
         <TopPlayerBar />
 
+        {/* Native iOS Top Safe-Area + Back Bar on Mobile Sub-Pages (< md) */}
+        <div
+          className="md:hidden shrink-0 bg-[var(--am-bg)]"
+          style={{ paddingTop: 'env(safe-area-inset-top)' }}
+        >
+          {showMobileBackBar && (
+            <div className="px-3 pt-2 pb-1 flex items-center">
+              <button
+                type="button"
+                onClick={() => (canGoBack ? goBack() : navigate({ section: 'library_hub' }))}
+                className="inline-flex items-center gap-0.5 text-[16px] font-medium text-[var(--am-accent)] active:opacity-60 cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5 -ml-1" />
+                <span>Retour</span>
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="flex-1 flex min-h-0 overflow-hidden relative">
-          <main ref={mainRef} className="flex-1 overflow-y-auto am-scroll min-w-0">
+          <main ref={mainRef} className="flex-1 overflow-y-auto am-scroll min-w-0 pb-36 md:pb-0">
             {renderMainView()}
           </main>
 
@@ -109,7 +135,7 @@ function AppShell() {
         </div>
       </div>
 
-      {/* Mobile Floating Mini Player */}
+      {/* Mobile iOS 26 Liquid Glass Floating Mini Player + Bottom Tab Bar */}
       <MobileMiniPlayer />
 
       {/* Full-Screen Immersive Now Playing + Synced Lyrics */}
@@ -135,7 +161,7 @@ function AppShell() {
 
       {/* Subtle Apple Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] pointer-events-none">
+        <div className="fixed bottom-40 md:bottom-6 left-1/2 -translate-x-1/2 z-[60] pointer-events-none">
           <div className="am-glass-popover px-4 py-2.5 rounded-full text-[13px] font-medium text-[var(--am-text)] shadow-xl whitespace-nowrap max-w-[90vw] truncate">
             {toastMessage}
           </div>

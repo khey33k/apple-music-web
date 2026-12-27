@@ -100,6 +100,7 @@ export type NavSection =
   | 'browse'
   | 'radio'
   | 'search'
+  | 'library_hub'
   | 'recent'
   | 'artists'
   | 'albums'

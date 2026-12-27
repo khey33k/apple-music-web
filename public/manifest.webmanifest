@@ -1,0 +1,10 @@
+{
+  "name": "Musique",
+  "short_name": "Musique",
+  "description": "Lecteur de musique inspiré d'Apple Music",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "orientation": "portrait-primary"
+}

@@ -1,52 +1,158 @@
-import { Pause, Play, SkipForward } from 'lucide-react';
+import {
+  Home,
+  Library,
+  Loader2,
+  Pause,
+  Play,
+  Radio,
+  Search,
+  SkipForward,
+} from 'lucide-react';
+import type { NavSection } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 
-export function MobileMiniPlayer() {
-  const { currentTrack, isPlaying, togglePlay, nextTrack, setNowPlayingOpen } = useMusic();
+const LIBRARY_SECTIONS: NavSection[] = [
+  'library_hub',
+  'recent',
+  'artists',
+  'albums',
+  'songs',
+  'favorites',
+  'local',
+  'telegram',
+  'server',
+  'playlist',
+];
 
-  if (!currentTrack) return null;
+export function MobileMiniPlayer() {
+  const {
+    nav,
+    navigate,
+    currentTrack,
+    isPlaying,
+    isLoadingAudio,
+    togglePlay,
+    nextTrack,
+    setNowPlayingOpen,
+  } = useMusic();
+
+  const isLibraryActive = LIBRARY_SECTIONS.includes(nav.section);
+
+  const tabs: {
+    id: string;
+    label: string;
+    section: NavSection;
+    active: boolean;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: 'home',
+      label: 'Accueil',
+      section: 'home',
+      active: nav.section === 'home' || nav.section === 'browse',
+      icon: <Home className="w-[21px] h-[21px]" strokeWidth={2.1} />,
+    },
+    {
+      id: 'radio',
+      label: 'Radio',
+      section: 'radio',
+      active: nav.section === 'radio',
+      icon: <Radio className="w-[21px] h-[21px]" strokeWidth={2.1} />,
+    },
+    {
+      id: 'library',
+      label: 'Bibliothèque',
+      section: 'library_hub',
+      active: isLibraryActive,
+      icon: <Library className="w-[21px] h-[21px]" strokeWidth={2.1} />,
+    },
+    {
+      id: 'search',
+      label: 'Recherche',
+      section: 'search',
+      active: nav.section === 'search',
+      icon: <Search className="w-[21px] h-[21px]" strokeWidth={2.1} />,
+    },
+  ];
 
   return (
-    <div className="md:hidden fixed bottom-3 left-3 right-3 z-40">
-      <div
-        onClick={() => setNowPlayingOpen(true)}
-        className="am-glass-popover rounded-[14px] px-3 py-2 flex items-center gap-3 cursor-pointer"
-      >
-        <img
-          src={currentTrack.artworkUrl}
-          alt={currentTrack.title}
-          className="w-11 h-11 rounded-[8px] object-cover shadow-sm shrink-0"
-        />
-        <div className="min-w-0 flex-1">
-          <p className="text-[14px] font-semibold truncate text-[var(--am-text)]">
-            {currentTrack.title}
-          </p>
-          <p className="text-[12px] text-[var(--am-text-secondary)] truncate">
-            {currentTrack.artist}
-          </p>
-        </div>
-        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--am-text)] hover:bg-[var(--am-bg-hover)]"
-            aria-label={isPlaying ? 'Pause' : 'Lecture'}
+    <div
+      className="md:hidden fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pointer-events-none"
+      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+    >
+      <div className="max-w-[440px] mx-auto space-y-2.5">
+        {/* Floating iOS 26 Liquid Glass Mini-Player Pill */}
+        {currentTrack && (
+          <div
+            onClick={() => setNowPlayingOpen(true)}
+            className="am-liquid-glass pointer-events-auto rounded-full pl-2.5 pr-3 py-2 flex items-center gap-3 cursor-pointer active:scale-[0.985] transition-transform"
           >
-            {isPlaying ? (
-              <Pause className="w-5 h-5 fill-current" />
-            ) : (
-              <Play className="w-5 h-5 fill-current ml-0.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={nextTrack}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--am-text)] hover:bg-[var(--am-bg-hover)]"
-            aria-label="Suivant"
-          >
-            <SkipForward className="w-5 h-5 fill-current" />
-          </button>
-        </div>
+            <img
+              src={currentTrack.artworkUrl}
+              alt={currentTrack.title}
+              className="w-10 h-10 rounded-[10px] object-cover shadow-sm shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-[14.5px] font-semibold truncate text-[var(--am-text)] leading-tight">
+                {currentTrack.title}
+              </p>
+              <p className="text-[12.5px] text-[var(--am-text-secondary)] truncate leading-tight mt-0.5">
+                {currentTrack.artist}
+              </p>
+            </div>
+            <div
+              className="flex items-center gap-0.5 shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--am-text)] active:scale-90 transition-transform"
+                aria-label={isPlaying ? 'Pause' : 'Lecture'}
+              >
+                {isLoadingAudio ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--am-accent)]" />
+                ) : isPlaying ? (
+                  <Pause className="w-[21px] h-[21px] fill-current" />
+                ) : (
+                  <Play className="w-[21px] h-[21px] fill-current ml-0.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={nextTrack}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--am-text)] active:scale-90 transition-transform"
+                aria-label="Suivant"
+              >
+                <SkipForward className="w-[21px] h-[21px] fill-current" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Floating iOS 26 Liquid Glass Bottom Tab Bar Pill */}
+        <nav
+          aria-label="Navigation principale"
+          className="am-liquid-glass pointer-events-auto rounded-full p-1.5 grid grid-cols-4 gap-1"
+        >
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => navigate({ section: tab.section })}
+              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-full transition-all select-none ${
+                tab.active
+                  ? 'bg-black/[0.08] dark:bg-white/[0.15] text-[var(--am-accent)]'
+                  : 'text-[var(--am-text)]/80 active:scale-95'
+              }`}
+            >
+              {tab.icon}
+              <span className="text-[10px] font-semibold tracking-[-0.01em] mt-0.5 truncate max-w-full">
+                {tab.label}
+              </span>
+            </button>
+          ))}
+        </nav>
       </div>
     </div>
   );

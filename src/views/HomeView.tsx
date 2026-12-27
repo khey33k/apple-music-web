@@ -130,10 +130,10 @@ export function HomeView() {
   const personalTracks = [...telegramTracks, ...localTracks].slice(0, 6);
 
   return (
-    <div className="px-6 md:px-10 pb-24 pt-4 max-w-[1440px] mx-auto space-y-10">
+    <div className="px-5 md:px-10 pb-24 pt-3 md:pt-4 max-w-[1440px] mx-auto space-y-8 md:space-y-10">
       {/* Page Title */}
-      <header className="border-b border-[var(--am-border)] pb-3 flex items-end justify-between">
-        <h1 className="text-[32px] md:text-[36px] font-bold tracking-[-0.03em] text-[var(--am-text)]">
+      <header className="md:border-b md:border-[var(--am-border)] pb-1 md:pb-3 flex items-end justify-between">
+        <h1 className="text-[34px] md:text-[36px] font-bold tracking-[-0.03em] text-[var(--am-text)] leading-none md:leading-normal">
           Accueil
         </h1>
         <span className="text-[12.5px] text-[var(--am-text-tertiary)] hidden sm:inline">
@@ -141,13 +141,15 @@ export function HomeView() {
         </span>
       </header>
 
-      {/* Section 1: Apple Music Tall Editorial Cards ("Sélection pour vous") */}
+      {/* Section 1: Apple Music Tall Editorial Cards (Horizontal snap-scroll on iPhone!) */}
       <section>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[20px] font-bold tracking-[-0.02em]">Sélection pour vous</h2>
+        <div className="flex items-center justify-between mb-3.5">
+          <h2 className="text-[21px] md:text-[20px] font-bold tracking-[-0.02em]">
+            Sélection pour vous
+          </h2>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+        <div className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory gap-3.5 -mx-5 px-5 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 xl:grid-cols-4 sm:gap-5">
           {EDITORIAL_MIXES.map((mix) => {
             const art = mixArtworks[mix.id];
             const isBusy = launchingMixId === mix.id;
@@ -155,7 +157,7 @@ export function HomeView() {
               <div
                 key={mix.id}
                 onClick={() => handlePlayMix(mix)}
-                className="group relative rounded-[14px] overflow-hidden cursor-pointer aspect-[4/4.6] flex flex-col justify-between p-5 text-white transition-transform duration-300 hover:scale-[1.015]"
+                className="group relative rounded-[14px] overflow-hidden cursor-pointer shrink-0 w-[74vw] sm:w-auto snap-start aspect-[4/4.5] flex flex-col justify-between p-5 text-white transition-transform duration-300 hover:scale-[1.015]"
                 style={{
                   background: mix.gradient,
                   boxShadow: 'var(--am-shadow-card)',

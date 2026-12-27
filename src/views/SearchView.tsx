@@ -94,19 +94,21 @@ export function SearchView() {
   const topResult = combinedPersonalMatches[0] || songs[0];
 
   return (
-    <div className="px-6 md:px-10 pb-24 pt-4 max-w-[1440px] mx-auto space-y-8">
-      <header className="space-y-4">
-        <h1 className="text-[32px] md:text-[36px] font-bold tracking-[-0.03em]">Rechercher</h1>
+    <div className="px-5 md:px-10 pb-24 pt-3 md:pt-4 max-w-[1440px] mx-auto space-y-7">
+      <header className="space-y-3.5">
+        <h1 className="text-[34px] md:text-[36px] font-bold tracking-[-0.03em] leading-none md:leading-normal">
+          Rechercher
+        </h1>
 
-        {/* Mobile/Main prominent search bar */}
+        {/* Native iOS Rounded Search Pill */}
         <div className="relative max-w-2xl">
           <SearchIcon className="w-4 h-4 text-[var(--am-text-tertiary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Artistes, morceaux, albums, paroles ou fichiers locaux…"
-            className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[var(--am-bg-subtle)] border border-[var(--am-border)] text-[14.5px] text-[var(--am-text)] placeholder:text-[var(--am-text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--am-accent)]/40"
+            placeholder="Artistes, morceaux, paroles, etc."
+            className="w-full pl-10 pr-10 py-2.5 rounded-full md:rounded-xl bg-[var(--am-bg-subtle)] border border-[var(--am-border)] text-[15px] text-[var(--am-text)] placeholder:text-[var(--am-text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--am-accent)]/40"
           />
           {searchQuery && (
             <button
