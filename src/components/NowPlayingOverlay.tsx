@@ -341,7 +341,7 @@ export function NowPlayingOverlay() {
   );
 
   return (
-    <div className="fixed inset-0 z-50">
+    <div className="fixed inset-0 h-[100lvh] md:h-full z-50">
       {/* Smooth Dimming Backdrop behind the sliding sheet */}
       <div
         onClick={() => setNowPlayingOpen(false)}

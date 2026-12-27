@@ -148,7 +148,7 @@ function AppShell() {
 
   return (
     <div
-      className="fixed inset-0 w-full h-full overflow-hidden bg-[var(--am-bg)]"
+      className="fixed inset-0 w-full h-[100lvh] md:h-full overflow-hidden bg-[var(--am-bg)]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -178,27 +178,27 @@ function AppShell() {
         <Sidebar />
 
         {/* Main Content Column */}
-        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
           {/* Authentic macOS Apple Music Top Transport + LCD Bar (Desktop/Tablet >= md) */}
           <TopPlayerBar />
 
-          {/* Native iOS Top Safe-Area + Smooth Collapsing Sticky Glass Header (< md) */}
+          {/* Native iOS Edge-to-Edge Overlay Header (< md) — ZERO opaque black bar; cards glide right behind status bar! */}
           <div
-            className={`md:hidden shrink-0 transition-colors duration-250 z-20 ${
+            className={`md:hidden fixed top-0 inset-x-0 z-30 transition-all duration-250 pointer-events-none ${
               mobileScrollPastHeader
                 ? 'am-glass-topbar border-b border-[var(--am-border)]'
-                : 'bg-[var(--am-bg)] border-b border-transparent'
+                : 'bg-gradient-to-b from-[var(--am-bg)]/80 via-[var(--am-bg)]/30 to-transparent'
             }`}
             style={{ paddingTop: 'env(safe-area-inset-top)' }}
           >
-            {(showMobileBackBar || mobileScrollPastHeader) && (
-              <div className="h-[42px] px-3 flex items-center justify-between relative">
-                <div className="z-10">
+            {showMobileBackBar || mobileScrollPastHeader ? (
+              <div className="h-[44px] px-3 flex items-center justify-between relative">
+                <div className="z-10 pointer-events-auto">
                   {showMobileBackBar && (
                     <button
                       type="button"
                       onClick={() => (canGoBack ? goBack() : navigate({ section: 'library_hub' }))}
-                      className="inline-flex items-center gap-0.5 text-[16px] font-medium text-[var(--am-accent)] active:opacity-60 transition-opacity cursor-pointer"
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[16px] font-medium text-[var(--am-accent)] active:opacity-60 transition-opacity cursor-pointer"
                     >
                       <ChevronLeft className="w-5 h-5 -ml-1" />
                       <span>Retour</span>
@@ -206,7 +206,7 @@ function AppShell() {
                   )}
                 </div>
 
-                {/* Centered iOS Compact Title fades in cleanly as Large Title scrolls under status bar */}
+                {/* Centered iOS Compact Title fades in cleanly as Large Title scrolls behind status bar */}
                 <span
                   className={`absolute left-1/2 -translate-x-1/2 max-w-[58%] truncate text-[16px] font-semibold tracking-[-0.015em] text-[var(--am-text)] transition-all duration-200 pointer-events-none ${
                     mobileScrollPastHeader
@@ -219,6 +219,9 @@ function AppShell() {
 
                 <div className="w-12" />
               </div>
+            ) : (
+              /* Subtle top safe-area fade behind clock/Dynamic Island */
+              <div className="h-3" />
             )}
           </div>
 
@@ -226,9 +229,14 @@ function AppShell() {
             <main
               ref={mainRef}
               onScroll={handleMainScroll}
-              className="flex-1 overflow-y-auto am-scroll min-w-0 pb-36 md:pb-0"
+              className="flex-1 overflow-y-auto am-scroll min-w-0 h-full"
             >
-              <div key={viewKey} className="am-view-enter">
+              <div
+                key={viewKey}
+                className={`am-view-enter pb-40 md:pb-0 ${
+                  showMobileBackBar ? 'am-mobile-pt-sub' : 'am-mobile-pt-root'
+                }`}
+              >
                 {renderMainView()}
               </div>
             </main>
