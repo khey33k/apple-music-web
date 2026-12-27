@@ -24,6 +24,7 @@ import { MobileLibraryHubView } from './views/MobileLibraryHubView';
 import { ReplayView } from './views/ReplayView';
 import { EditTrackModal } from './components/EditTrackModal';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
+import { SleepTimerModal } from './components/SleepTimerModal';
 
 const ROOT_MOBILE_SECTIONS = new Set(['home', 'radio', 'library_hub', 'search']);
 
@@ -253,9 +254,10 @@ function AppShell() {
       {/* Full-Screen Immersive Now Playing + Synced Lyrics */}
       <NowPlayingOverlay />
 
-      {/* Track Metadata Editor & Audio Settings (EQ + Crossfade + Offline) */}
+      {/* Track Metadata Editor, Audio Settings (EQ + AutoMix + Crossfade) & Sleep Timer */}
       <EditTrackModal />
       <AudioSettingsModal />
+      <SleepTimerModal />
 
       {/* Global Drag & Drop Audio Overlay */}
       {isDraggingFiles && (

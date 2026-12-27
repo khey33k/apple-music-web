@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Heart,
   Infinity as InfinityIcon,
   ListMusic,
   Loader2,
   MessageSquareQuote,
+  Moon,
   MoreHorizontal,
   Pause,
   Play,
   Repeat,
   Repeat1,
+  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -22,6 +25,7 @@ import { useMusic } from '../context/MusicContext';
 import { formatRemaining, formatTime } from '../utils/format';
 import { upgradeArtwork } from '../services/itunesApi';
 import { AppleScrubber } from './AppleScrubber';
+import { LyricShareModal } from './LyricShareModal';
 
 interface LyricLine {
   time: number | null;
@@ -74,6 +78,10 @@ export function NowPlayingOverlay() {
     toggleAutoMix,
     isMixingNow,
     mixingNextTrack,
+    sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
+    sleepTimerRemainingSec,
+    setSleepTimerOpen,
   } = useMusic();
 
   // Smooth mount/unmount lifecycle so open/close glides with iOS spring physics
@@ -90,7 +98,11 @@ export function NowPlayingOverlay() {
   const [mobileMode, setMobileMode] = useState<'player' | 'lyrics' | 'queue'>('player');
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [selectingLyrics, setSelectingLyrics] = useState(false);
+  const [selectedLyricIndices, setSelectedLyricIndices] = useState<number[]>([]);
+  const [shareCardLines, setShareCardLines] = useState<string[] | null>(null);
   const activeLineRef = useRef<HTMLButtonElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (nowPlayingOpen && currentTrack) {
@@ -131,6 +143,8 @@ export function NowPlayingOverlay() {
     if (!nowPlayingOpen || !currentTrack) return;
     let cancelled = false;
     setLyrics([]);
+    setSelectingLyrics(false);
+    setSelectedLyricIndices([]);
     setLyricsLoading(true);
 
     const url = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(
@@ -237,6 +251,16 @@ export function NowPlayingOverlay() {
     : 'translate3d(0, 102%, 0)';
   const sheetRadius = dragY > 2 ? Math.min(36, Math.round(dragY * 0.35)) : sheetOpen ? 0 : 32;
 
+  const isSleepActive = Boolean(sleepTimerEndsAt) || sleepTimerEndOfTrack;
+
+  const toggleLyricSelection = (idx: number) => {
+    setSelectedLyricIndices((prev) => {
+      if (prev.includes(idx)) return prev.filter((i) => i !== idx);
+      if (prev.length >= 5) return prev;
+      return [...prev, idx].sort((a, b) => a - b);
+    });
+  };
+
   const renderLyricsContent = () =>
     lyricsLoading ? (
       <div className="h-full flex flex-col items-center justify-center gap-3 text-white/65">
@@ -244,30 +268,124 @@ export function NowPlayingOverlay() {
         <p className="text-[15px]">Recherche des paroles synchronisées…</p>
       </div>
     ) : lyrics.length > 0 ? (
-      <div className="py-10 space-y-5">
+      <div className="py-4 space-y-5">
+        {/* Lyric Share Action Header */}
+        <div className="flex items-center justify-between gap-2 pb-1">
+          {selectingLyrics ? (
+            <>
+              <span className="text-[12.5px] font-semibold text-white/75">
+                {selectedLyricIndices.length}/5 lignes sélectionnées
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectingLyrics(false);
+                    setSelectedLyricIndices([]);
+                  }}
+                  className="px-3 py-1 rounded-full bg-white/12 text-[12px] font-semibold text-white/80 cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedLyricIndices.length === 0}
+                  onClick={() => {
+                    const picked = selectedLyricIndices
+                      .map((idx) => lyrics[idx]?.text)
+                      .filter(Boolean);
+                    if (picked.length > 0) setShareCardLines(picked);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#FA2D48] disabled:opacity-45 text-white text-[12px] font-bold cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  Créer la carte
+                </button>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectingLyrics(true);
+                const seed = activeLyricIndex >= 0 ? activeLyricIndex : 0;
+                setSelectedLyricIndices(
+                  [seed, seed + 1].filter((idx) => idx < lyrics.length)
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/14 hover:bg-white/22 text-white/90 text-[12.5px] font-semibold transition-colors cursor-pointer active:scale-95"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Partager les paroles
+            </button>
+          )}
+        </div>
+
         {lyrics.map((line, i) => {
           const isSynced = line.time !== null;
-          const isActive = isSynced && i === activeLyricIndex;
+          const isActive = !selectingLyrics && isSynced && i === activeLyricIndex;
+          const isSelected = selectingLyrics && selectedLyricIndices.includes(i);
           return (
             <button
               key={i}
               ref={isActive ? activeLineRef : undefined}
               type="button"
-              disabled={!isSynced}
-              onClick={() => {
-                if (line.time !== null) seekTo(line.time);
+              onPointerDown={() => {
+                if (selectingLyrics) return;
+                longPressTimerRef.current = window.setTimeout(() => {
+                  setSelectingLyrics(true);
+                  setSelectedLyricIndices([i]);
+                }, 480);
               }}
-              className={`block text-left text-[24px] sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.28] transition-all duration-300 ${
-                isSynced ? 'cursor-pointer hover:text-white' : 'cursor-default'
-              } ${
-                isActive
-                  ? 'text-white scale-[1.02] origin-left'
+              onPointerUp={() => {
+                if (longPressTimerRef.current) {
+                  window.clearTimeout(longPressTimerRef.current);
+                  longPressTimerRef.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                if (longPressTimerRef.current) {
+                  window.clearTimeout(longPressTimerRef.current);
+                  longPressTimerRef.current = null;
+                }
+              }}
+              onClick={() => {
+                if (selectingLyrics) {
+                  toggleLyricSelection(i);
+                } else if (line.time !== null) {
+                  seekTo(line.time);
+                }
+              }}
+              className={`w-full flex items-start gap-3 text-left text-[24px] sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.28] rounded-xl transition-all duration-300 ${
+                selectingLyrics
+                  ? isSelected
+                    ? 'bg-white/16 px-3 py-2 text-white'
+                    : 'px-3 py-1 text-white/40 hover:text-white/75'
                   : isSynced
-                  ? 'text-white/38 hover:text-white/75'
-                  : 'text-white/80'
+                  ? 'cursor-pointer hover:text-white'
+                  : 'cursor-default'
+              } ${
+                !selectingLyrics
+                  ? isActive
+                    ? 'text-white scale-[1.02] origin-left'
+                    : isSynced
+                    ? 'text-white/38 hover:text-white/75'
+                    : 'text-white/80'
+                  : 'cursor-pointer'
               }`}
             >
-              {line.text}
+              {selectingLyrics && (
+                <span
+                  className={`mt-2 w-5 h-5 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                    isSelected
+                      ? 'bg-[#FA2D48] border-[#FA2D48] text-white'
+                      : 'border-white/35'
+                  }`}
+                >
+                  {isSelected && <Check className="w-3 h-3" strokeWidth={3} />}
+                </span>
+              )}
+              <span className="flex-1">{line.text}</span>
             </button>
           );
         })}
@@ -394,16 +512,36 @@ export function NowPlayingOverlay() {
             paddingBottom: 'max(1.4rem, env(safe-area-inset-bottom))',
           }}
         >
-          {/* Top iOS Drag Grabber */}
-          <div className="flex flex-col items-center pt-1 pb-2">
+          {/* Top iOS Drag Grabber + Active Sleep Timer Pill */}
+          <div className="flex items-center justify-between pt-1 pb-2 relative">
+            <div className="w-16" />
             <button
               type="button"
               onClick={() => setNowPlayingOpen(false)}
               aria-label="Fermer le lecteur"
-              className="py-2 px-10 cursor-pointer active:opacity-60 transition-opacity"
+              className="py-2 px-8 cursor-pointer active:opacity-60 transition-opacity"
             >
               <span className="block w-10 h-[5px] rounded-full bg-white/35" />
             </button>
+            <div className="w-16 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSleepTimerOpen(true)}
+                aria-label="Minuteur de mise en veille"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-all active:scale-90 cursor-pointer ${
+                  isSleepActive
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : 'bg-white/12 text-white/75'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                {isSleepActive && (
+                  <span className="tabular-nums">
+                    {sleepTimerEndOfTrack ? 'Fin' : formatTime(sleepTimerRemainingSec || 0)}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           {mobileMode === 'player' ? (
@@ -694,6 +832,22 @@ export function NowPlayingOverlay() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onClick={() => setSleepTimerOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-all active:scale-95 cursor-pointer ${
+                  isSleepActive
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : 'bg-white/12 text-white/85 hover:bg-white/20'
+                }`}
+              >
+                <Moon className="w-4 h-4" />
+                {isSleepActive
+                  ? sleepTimerEndOfTrack
+                    ? 'Fin du titre'
+                    : formatTime(sleepTimerRemainingSec || 0)
+                  : 'Minuteur'}
+              </button>
+              <button
+                type="button"
                 onClick={toggleAutoMix}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-all active:scale-95 cursor-pointer ${
                   audioSettings.autoMix
@@ -905,6 +1059,19 @@ export function NowPlayingOverlay() {
           </div>
         </div>
       </div>
+
+      {/* Apple Music Lyric Card Share Modal */}
+      {shareCardLines && (
+        <LyricShareModal
+          track={currentTrack}
+          lines={shareCardLines}
+          onClose={() => {
+            setShareCardLines(null);
+            setSelectingLyrics(false);
+            setSelectedLyricIndices([]);
+          }}
+        />
+      )}
     </div>
   );
 }

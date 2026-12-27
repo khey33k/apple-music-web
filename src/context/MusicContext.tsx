@@ -151,6 +151,15 @@ interface MusicContextValue {
     updates: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'artworkUrl' | 'releaseYear' | 'genre'>>
   ) => Promise<void>;
 
+  // Sleep Timer (Minuteur de mise en veille)
+  sleepTimerEndsAt: number | null; // timestamp ms
+  sleepTimerEndOfTrack: boolean;
+  sleepTimerRemainingSec: number | null;
+  sleepTimerOpen: boolean;
+  setSleepTimerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setSleepTimerMinutes: (minutes: number | null) => void;
+  setSleepTimerAtEndOfTrack: () => void;
+
   // Replay Listening Stats
   listeningStats: ListeningStats;
 
@@ -914,6 +923,38 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [isMixingNow, setIsMixingNow] = useState(false);
   const [mixingNextTrack, setMixingNextTrack] = useState<Track | null>(null);
 
+  // Sleep Timer state (timestamp or end-of-track)
+  const [sleepTimerEndsAt, setSleepTimerEndsAt] = useState<number | null>(null);
+  const [sleepTimerEndOfTrack, setSleepTimerEndOfTrack] = useState(false);
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(null);
+  const [sleepTimerOpen, setSleepTimerOpen] = useState(false);
+  const sleepEndOfTrackRef = useRef(false);
+  sleepEndOfTrackRef.current = sleepTimerEndOfTrack;
+
+  const setSleepTimerMinutes = useCallback(
+    (minutes: number | null) => {
+      setSleepTimerEndOfTrack(false);
+      if (!minutes || minutes <= 0) {
+        setSleepTimerEndsAt(null);
+        setSleepTimerRemainingSec(null);
+        showToast('Minuteur de mise en veille désactivé');
+        return;
+      }
+      const endsAt = Date.now() + minutes * 60 * 1000;
+      setSleepTimerEndsAt(endsAt);
+      setSleepTimerRemainingSec(minutes * 60);
+      showToast(`Mise en veille dans ${minutes} min`);
+    },
+    [showToast]
+  );
+
+  const setSleepTimerAtEndOfTrack = useCallback(() => {
+    setSleepTimerEndsAt(null);
+    setSleepTimerRemainingSec(null);
+    setSleepTimerEndOfTrack(true);
+    showToast('La lecture s’arrêtera à la fin du morceau');
+  }, [showToast]);
+
   const toggleAutoMix = useCallback(() => {
     setAudioSettings((prev) => {
       const nextAutoMix = !prev.autoMix;
@@ -1192,6 +1233,58 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Sleep Timer countdown with smooth 10-second fade-out before pausing
+  useEffect(() => {
+    const restoreVolume = () => {
+      const baseVol = isMutedRef.current ? 0 : volumeRef.current;
+      const audio = audioRef.current;
+      if (mixerRef.current?.isAttached()) {
+        mixerRef.current.setMasterVolume(baseVol);
+      } else if (audio) {
+        audio.volume = baseVol;
+      }
+    };
+
+    if (!sleepTimerEndsAt) {
+      setSleepTimerRemainingSec(null);
+      restoreVolume();
+      return;
+    }
+
+    const tick = () => {
+      const remMs = sleepTimerEndsAt - Date.now();
+      const remSec = Math.max(0, Math.ceil(remMs / 1000));
+      setSleepTimerRemainingSec(remSec);
+
+      const audio = audioRef.current;
+      const baseVol = isMutedRef.current ? 0 : volumeRef.current;
+
+      if (remMs <= 10_000 && remMs > 0 && audio && !audio.paused) {
+        const ratio = Math.max(0.05, remMs / 10_000);
+        if (mixerRef.current?.isAttached()) {
+          mixerRef.current.setMasterVolume(baseVol * ratio);
+        } else {
+          audio.volume = baseVol * ratio;
+        }
+      }
+
+      if (remMs <= 0) {
+        setSleepTimerEndsAt(null);
+        setSleepTimerRemainingSec(null);
+        cancelActiveMix();
+        if (audio) {
+          audio.pause();
+        }
+        restoreVolume();
+        showToast('Minuteur terminé — lecture mise en pause');
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 500);
+    return () => window.clearInterval(interval);
+  }, [sleepTimerEndsAt, cancelActiveMix, showToast]);
+
   // Initialize Symmetrical Dual Decks (Deck A & Deck B) for Zero-Stutter AutoMix DJ
   useEffect(() => {
     const deckA = new Audio();
@@ -1227,6 +1320,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     };
 
     const advanceToNext = (el: HTMLAudioElement) => {
+      if (sleepEndOfTrackRef.current) {
+        sleepEndOfTrackRef.current = false;
+        setSleepTimerEndOfTrack(false);
+        el.pause();
+        setIsPlaying(false);
+        showToast('Fin du morceau — lecture mise en pause');
+        return;
+      }
       const q = queueRef.current;
       const idx = queueIndexRef.current;
       if (repeatRef.current === 'one') {
@@ -1442,8 +1543,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           preloadNextTrack(target.track);
         }
 
-        // 2. Mode Mixage (Apple Music AutoMix Dual-Deck DJ Blend)
+        // 2. Mode Mixage (Apple Music AutoMix Dual-Deck DJ Blend) — skip if stopping at end of track
         if (
+          !sleepEndOfTrackRef.current &&
           settings.autoMix &&
           target &&
           target.track.id !== queueRef.current[queueIndexRef.current]?.id &&
@@ -2052,6 +2154,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     editingTrack,
     setEditingTrack,
     updateTrackMetadata,
+    sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
+    sleepTimerRemainingSec,
+    sleepTimerOpen,
+    setSleepTimerOpen,
+    setSleepTimerMinutes,
+    setSleepTimerAtEndOfTrack,
     listeningStats,
     localTracks,
     telegramTracks,

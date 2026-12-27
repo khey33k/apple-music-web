@@ -1,4 +1,4 @@
-import { HardDriveDownload, Infinity as InfinityIcon, SlidersHorizontal, Trash2, Waves, X } from 'lucide-react';
+import { HardDriveDownload, Infinity as InfinityIcon, Moon, SlidersHorizontal, Trash2, Waves, X } from 'lucide-react';
 import type { EqPresetId } from '../types/music';
 import { useMusic } from '../context/MusicContext';
 import { EQ_LABELS, EQ_PRESETS } from '../services/audioEngine';
@@ -11,6 +11,9 @@ export function AudioSettingsModal() {
     setAudioSettingsOpen,
     offlineIds,
     clearOfflineCache,
+    sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
+    setSleepTimerOpen,
   } = useMusic();
 
   if (!audioSettingsOpen) return null;
@@ -243,6 +246,33 @@ export function AudioSettingsModal() {
                 );
               })}
             </div>
+          </section>
+
+          {/* Sleep Timer Shortcut */}
+          <section className="pt-2 border-t border-[var(--am-border)] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                <Moon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[14px] font-semibold">Minuteur de mise en veille</p>
+                <p className="text-[12px] text-[var(--am-text-secondary)]">
+                  {sleepTimerEndsAt || sleepTimerEndOfTrack
+                    ? 'Minuteur actif'
+                    : 'Arrêt automatique avec fondu doux'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAudioSettingsOpen(false);
+                setSleepTimerOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--am-bg-subtle)] border border-[var(--am-border-strong)] hover:bg-[var(--am-bg-hover)] text-[12.5px] font-semibold cursor-pointer shrink-0"
+            >
+              Régler
+            </button>
           </section>
 
           {/* Offline Cache Management */}
