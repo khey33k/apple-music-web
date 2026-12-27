@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ChevronRight,
   Disc3,
@@ -9,11 +9,13 @@ import {
   Moon,
   Music2,
   Plus,
-  Send,
+  RefreshCw,
   Server,
+  Settings,
   SlidersHorizontal,
   Sun,
   Trophy,
+  X,
 } from 'lucide-react';
 import type { NavSection } from '../types/music';
 import { useMusic } from '../context/MusicContext';
@@ -24,17 +26,16 @@ export function MobileLibraryHubView() {
   const {
     navigate,
     allLibraryTracks,
-    telegramTracks,
-    localTracks,
     favoriteIds,
     playlists,
-    mediaServerConfig,
     createPlaylist,
     playQueue,
     setAudioSettingsOpen,
     theme,
     toggleTheme,
   } = useMusic();
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const recentAlbums = useMemo(
     () => groupTracksIntoAlbums(allLibraryTracks).slice(0, 12),
@@ -91,36 +92,6 @@ export function MobileLibraryHubView() {
     },
   ];
 
-  const sourceRows: {
-    id: NavSection;
-    label: string;
-    icon: React.ReactNode;
-    badge?: string;
-    color: string;
-  }[] = [
-    {
-      id: 'telegram',
-      label: 'Bot Telegram',
-      icon: <Send className="w-[20px] h-[20px]" strokeWidth={1.9} />,
-      badge: telegramTracks.length > 0 ? `${telegramTracks.length}` : 'Lier',
-      color: 'text-sky-500',
-    },
-    {
-      id: 'server',
-      label: 'Serveur Musical',
-      icon: <Server className="w-[20px] h-[20px]" strokeWidth={1.9} />,
-      badge: mediaServerConfig.connected ? 'Connecté' : 'Lossless',
-      color: 'text-violet-500',
-    },
-    {
-      id: 'local',
-      label: 'Fichiers locaux',
-      icon: <HardDrive className="w-[20px] h-[20px]" strokeWidth={1.9} />,
-      badge: localTracks.length > 0 ? `${localTracks.length}` : undefined,
-      color: 'text-emerald-500',
-    },
-  ];
-
   return (
     <div className="px-5 pb-40 pt-3 max-w-[900px] mx-auto space-y-7">
       {/* Native iOS Bibliothèque Header */}
@@ -132,34 +103,22 @@ export function MobileLibraryHubView() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setAudioSettingsOpen(true)}
-            aria-label="Égaliseur et réglages audio"
-            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)] active:scale-90 transition-transform"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
             onClick={() => {
               const pl = createPlaylist(`Playlist ${playlists.length + 1}`);
               navigate({ section: 'playlist', playlistId: pl.id });
             }}
             aria-label="Nouvelle playlist"
-            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)] active:scale-90 transition-transform"
+            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-accent)] active:scale-90 transition-transform cursor-pointer"
           >
             <Plus className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={toggleTheme}
-            aria-label="Changer de thème"
-            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-text)] active:scale-90 transition-transform"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Réglages"
+            className="w-9 h-9 rounded-full bg-[var(--am-bg-subtle)] border border-[var(--am-border)] flex items-center justify-center text-[var(--am-text-secondary)] active:scale-90 transition-transform cursor-pointer"
           >
-            {theme === 'dark' ? (
-              <Sun className="w-4 h-4 text-amber-400" />
-            ) : (
-              <Moon className="w-4 h-4 text-[var(--am-accent)]" />
-            )}
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -187,34 +146,6 @@ export function MobileLibraryHubView() {
         ))}
       </section>
 
-      {/* Sources Section (Telegram, Navidrome, Local) */}
-      <section className="space-y-1">
-        <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--am-text-tertiary)] pb-1">
-          Sources
-        </p>
-        <div className="divide-y divide-[var(--am-border)] border-t border-b border-[var(--am-border)]">
-          {sourceRows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              onClick={() => navigate({ section: row.id })}
-              className="w-full py-3 flex items-center gap-3.5 text-left active:opacity-65 transition-opacity cursor-pointer"
-            >
-              <span className={`${row.color} shrink-0`}>{row.icon}</span>
-              <span className="flex-1 text-[17px] font-normal text-[var(--am-text)]">
-                {row.label}
-              </span>
-              {row.badge && (
-                <span className="text-[12.5px] font-medium px-2 py-0.5 rounded-full bg-[var(--am-bg-subtle)] text-[var(--am-text-secondary)]">
-                  {row.badge}
-                </span>
-              )}
-              <ChevronRight className="w-4 h-4 text-[var(--am-text-tertiary)] shrink-0" />
-            </button>
-          ))}
-        </div>
-      </section>
-
       {/* Ajouts récents 2-column grid (classic iPhone Apple Music Library) */}
       {recentAlbums.length > 0 && (
         <section className="space-y-3.5">
@@ -223,7 +154,7 @@ export function MobileLibraryHubView() {
             <button
               type="button"
               onClick={() => navigate({ section: 'albums' })}
-              className="text-[14px] font-medium text-[var(--am-accent)]"
+              className="text-[14px] font-medium text-[var(--am-accent)] cursor-pointer"
             >
               Tout voir
             </button>
@@ -238,6 +169,104 @@ export function MobileLibraryHubView() {
             ))}
           </div>
         </section>
+      )}
+
+      {/* Discreet iOS Settings Sheet (Audio, Theme, Sync & Sources) */}
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/55 backdrop-blur-md flex items-end justify-center"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="am-fade-scale w-full max-w-md rounded-t-3xl bg-[var(--am-bg-elevated)] border-t border-[var(--am-border-strong)] p-5 space-y-4 shadow-2xl"
+            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[17px] font-bold">Réglages</h2>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="w-8 h-8 rounded-full bg-[var(--am-bg-subtle)] flex items-center justify-center text-[var(--am-text-secondary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-[var(--am-bg-subtle)] border border-[var(--am-border)] divide-y divide-[var(--am-border)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setAudioSettingsOpen(true);
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:bg-[var(--am-bg-hover)] cursor-pointer"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-[var(--am-accent)] shrink-0" />
+                <span className="flex-1 text-[15px] font-medium">Audio &amp; Mixage</span>
+                <ChevronRight className="w-4 h-4 text-[var(--am-text-tertiary)]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  toggleTheme();
+                  setSettingsOpen(false);
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:bg-[var(--am-bg-hover)] cursor-pointer"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                ) : (
+                  <Moon className="w-4 h-4 text-[var(--am-accent)] shrink-0" />
+                )}
+                <span className="flex-1 text-[15px] font-medium">
+                  {theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  navigate({ section: 'telegram' });
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:bg-[var(--am-bg-hover)] cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4 text-[var(--am-text-secondary)] shrink-0" />
+                <span className="flex-1 text-[15px] font-medium">Synchronisation bibliothèque</span>
+                <ChevronRight className="w-4 h-4 text-[var(--am-text-tertiary)]" />
+              </button>
+            </div>
+
+            {/* Subtle Secondary Options */}
+            <div className="flex items-center justify-center gap-4 pt-1 text-[12px] text-[var(--am-text-tertiary)]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  navigate({ section: 'local' });
+                }}
+                className="inline-flex items-center gap-1.5 hover:text-[var(--am-text)] cursor-pointer"
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                Fichiers locaux
+              </button>
+              <span>•</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  navigate({ section: 'server' });
+                }}
+                className="inline-flex items-center gap-1.5 hover:text-[var(--am-text)] cursor-pointer"
+              >
+                <Server className="w-3.5 h-3.5" />
+                Serveur
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

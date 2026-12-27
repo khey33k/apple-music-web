@@ -6,7 +6,6 @@ import {
   ListStart,
   Pause,
   Play,
-  Send,
   Server,
 } from 'lucide-react';
 import type { Track } from '../types/music';
@@ -232,15 +231,6 @@ export function TrackRow({
               >
                 <Server className="w-2.5 h-2.5" />
                 {track.audioQuality === 'Lossless' ? 'Lossless' : track.audioFormat || 'Serveur'}
-              </span>
-            )}
-            {track.source === 'telegram' && (
-              <span
-                title="Streamé depuis votre Bot Telegram"
-                className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-500"
-              >
-                <Send className="w-2.5 h-2.5" />
-                TG
               </span>
             )}
             {track.source === 'local' && (

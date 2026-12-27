@@ -982,11 +982,9 @@ export function NowPlayingOverlay() {
                       }`}
                     >
                       <span>{formatTime(displayValue)}</span>
-                      {currentTrack.audioQuality && (
+                      {currentTrack.audioQuality && currentTrack.source !== 'telegram' && (
                         <span className="px-2 py-0.5 rounded bg-white/12 text-[10px] font-bold uppercase tracking-wider text-white/80">
-                          {currentTrack.source === 'telegram'
-                            ? 'Telegram'
-                            : currentTrack.audioQuality}
+                          {currentTrack.audioQuality}
                         </span>
                       )}
                       <span>

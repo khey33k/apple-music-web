@@ -418,7 +418,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   const allLibraryTracks = useMemo(() => {
     const map = new Map<string, Track>();
-    for (const t of [...localTracks, ...telegramTracks, ...serverSongs, ...savedTracks]) {
+    for (const t of [...telegramTracks, ...localTracks, ...serverSongs, ...savedTracks]) {
+      if (t.source === 'itunes') continue;
       if (!map.has(t.id)) map.set(t.id, t);
     }
     return Array.from(map.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));

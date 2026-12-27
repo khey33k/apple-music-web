@@ -193,9 +193,9 @@ export function TopPlayerBar() {
                 <span className="text-[12.5px] font-semibold text-[var(--am-text)] truncate leading-tight">
                   {currentTrack.title}
                 </span>
-                {currentTrack.audioQuality && (
+                {currentTrack.audioQuality && currentTrack.source !== 'telegram' && (
                   <span className="hidden sm:inline-block shrink-0 px-1.5 py-[1px] rounded text-[9px] font-bold uppercase tracking-wide bg-[var(--am-bg-active)] text-[var(--am-text-secondary)]">
-                    {currentTrack.source === 'telegram' ? 'Telegram' : currentTrack.audioQuality}
+                    {currentTrack.audioQuality}
                   </span>
                 )}
               </div>

@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownCircle, Loader2, Play, Shuffle } from 'lucide-react';
 import type { Album, Track } from '../types/music';
 import { useMusic } from '../context/MusicContext';
-import { lookupITunesAlbum, searchITunesAlbums, searchITunesSongs } from '../services/itunesApi';
-import { fetchServerAlbumTracks, searchMediaServer } from '../services/mediaServerApi';
+import { fetchServerAlbumTracks } from '../services/mediaServerApi';
 import { groupTracksIntoAlbums } from './LibraryViews';
 import { stripFeaturing } from '../services/metadataEnricher';
 import { TrackRow } from '../components/TrackRow';
@@ -17,7 +16,8 @@ export function AlbumDetailView({
   albumId: string;
   albumPreview?: Album;
 }) {
-  const { playQueue, downloadTracksOffline, navigate, mediaServerConfig } = useMusic();
+  const { allLibraryTracks, playQueue, downloadTracksOffline, navigate, mediaServerConfig } =
+    useMusic();
   const [album, setAlbum] = useState<Album | null>(albumPreview || null);
   const [tracks, setTracks] = useState<Track[]>(albumPreview?.tracks || []);
   const [loading, setLoading] = useState(!albumPreview?.tracks?.length);
@@ -48,28 +48,14 @@ export function AlbumDetailView({
       };
     }
 
-    if (!albumId.startsWith('itunes-album-')) {
-      setLoading(false);
-      return;
+    // Match from user's own library albums
+    const localMatch = groupTracksIntoAlbums(allLibraryTracks).find((a) => a.id === albumId);
+    if (localMatch) {
+      setAlbum(localMatch);
+      setTracks(localMatch.tracks || []);
     }
-
-    let active = true;
-    setLoading(true);
-    lookupITunesAlbum(albumId)
-      .then((res) => {
-        if (!active) return;
-        if (res.album) setAlbum(res.album);
-        setTracks(res.tracks);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [albumId, albumPreview]);
+    setLoading(false);
+  }, [albumId, albumPreview, allLibraryTracks, mediaServerConfig]);
 
   if (loading && !album) {
     return (
@@ -148,77 +134,42 @@ export function AlbumDetailView({
       </div>
 
       {/* Tracklist */}
-      {loading ? (
-        <div className="py-10 flex justify-center">
-          <Loader2 className="w-6 h-6 animate-spin text-[var(--am-accent)]" />
-        </div>
-      ) : (
-        <div className="space-y-1 border-t border-[var(--am-border)] pt-3">
-          {tracks.map((track, idx) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={idx}
-              contextQueue={tracks}
-              showArtwork={false}
-              showAlbum={false}
-            />
-          ))}
-          {tracks.length > 0 && (
-            <p className="pt-5 px-3 text-[12.5px] text-[var(--am-text-tertiary)]">
-              {tracks.length} morceau{tracks.length > 1 ? 'x' : ''}, {formatTotalDuration(totalDur)}
-            </p>
-          )}
-        </div>
-      )}
+      <div className="space-y-1 border-t border-[var(--am-border)] pt-3">
+        {tracks.map((track, idx) => (
+          <TrackRow
+            key={track.id}
+            track={track}
+            index={idx}
+            contextQueue={tracks}
+            showArtwork={false}
+            showAlbum={false}
+          />
+        ))}
+        {tracks.length > 0 && (
+          <p className="pt-5 px-3 text-[12.5px] text-[var(--am-text-tertiary)]">
+            {tracks.length} morceau{tracks.length > 1 ? 'x' : ''}, {formatTotalDuration(totalDur)}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
 export function ArtistDetailView({ artistName }: { artistName: string }) {
-  const { allLibraryTracks, playQueue, mediaServerConfig } = useMusic();
-  const [songs, setSongs] = useState<Track[]>([]);
-  const [albums, setAlbums] = useState<Album[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { allLibraryTracks, playQueue } = useMusic();
 
-  const localArtistTracks = allLibraryTracks.filter((t) => {
-    const target = artistName.toLowerCase();
-    const primary = stripFeaturing(t.artist).toLowerCase();
-    return t.artist.toLowerCase() === target || primary === target;
-  });
-  const localArtistAlbums = groupTracksIntoAlbums(localArtistTracks);
+  const artistTracks = useMemo(
+    () =>
+      allLibraryTracks.filter((t) => {
+        const target = artistName.toLowerCase();
+        const primary = stripFeaturing(t.artist).toLowerCase();
+        return t.artist.toLowerCase() === target || primary === target;
+      }),
+    [allLibraryTracks, artistName]
+  );
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    Promise.all([
-      searchITunesSongs(artistName, 16).catch(() => [] as Track[]),
-      searchITunesAlbums(artistName, 10).catch(() => [] as Album[]),
-      mediaServerConfig.connected
-        ? searchMediaServer(mediaServerConfig, artistName).catch(() => ({ songs: [], albums: [], artists: [] }))
-        : Promise.resolve({ songs: [], albums: [], artists: [] }),
-    ])
-      .then(([s, a, srv]) => {
-        if (!active) return;
-        const mergedSongs = [...srv.songs, ...s.filter((x) => !srv.songs.some((y) => y.id === x.id))];
-        const mergedAlbums = [...srv.albums, ...a.filter((x) => !srv.albums.some((y) => y.id === x.id))];
-        setSongs(mergedSongs);
-        setAlbums(mergedAlbums);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [artistName, mediaServerConfig]);
-
-  const combinedTracks = [
-    ...localArtistTracks,
-    ...songs.filter((s) => !localArtistTracks.some((l) => l.id === s.id)),
-  ];
-  const heroArt = combinedTracks[0]?.artworkUrl || albums[0]?.artworkUrl;
+  const artistAlbums = useMemo(() => groupTracksIntoAlbums(artistTracks), [artistTracks]);
+  const heroArt = artistTracks[0]?.artworkUrl || artistAlbums[0]?.artworkUrl;
 
   return (
     <div className="px-6 md:px-10 pb-24 pt-6 max-w-[1440px] mx-auto space-y-10">
@@ -237,64 +188,61 @@ export function ArtistDetailView({ artistName }: { artistName: string }) {
           <h1 className="text-[32px] sm:text-[42px] font-bold tracking-[-0.03em] leading-none">
             {artistName}
           </h1>
+          <p className="text-[13px] text-[var(--am-text-secondary)]">
+            {artistTracks.length} morceau{artistTracks.length > 1 ? 'x' : ''} • {artistAlbums.length}{' '}
+            album{artistAlbums.length > 1 ? 's' : ''}
+          </p>
           <div className="flex items-center justify-center sm:justify-start gap-3 pt-1">
             <button
               type="button"
-              disabled={combinedTracks.length === 0}
-              onClick={() => playQueue(combinedTracks, 0)}
+              disabled={artistTracks.length === 0}
+              onClick={() => playQueue(artistTracks, 0)}
               className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-[var(--am-accent)] hover:bg-[var(--am-accent-hover)] text-white text-[13.5px] font-semibold cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current" />
-              Lire les titres phares
+              Lecture
+            </button>
+            <button
+              type="button"
+              disabled={artistTracks.length === 0}
+              onClick={() => playQueue(artistTracks, 0, true)}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-[var(--am-bg-subtle)] hover:bg-[var(--am-bg-active)] text-[var(--am-accent)] text-[13.5px] font-semibold border border-[var(--am-border)] cursor-pointer"
+            >
+              <Shuffle className="w-4 h-4" />
+              Aléatoire
             </button>
           </div>
         </div>
       </div>
 
-      {/* Top Songs */}
+      {/* Songs */}
       <section>
-        <h2 className="text-[20px] font-bold tracking-[-0.02em] mb-3">Titres populaires</h2>
-        {loading && combinedTracks.length === 0 ? (
-          <div className="py-10 flex justify-center">
-            <Loader2 className="w-6 h-6 animate-spin text-[var(--am-accent)]" />
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-0.5">
-            {combinedTracks.slice(0, 12).map((track, idx) => (
-              <TrackRow
-                key={track.id}
-                track={track}
-                index={idx}
-                contextQueue={combinedTracks}
-                showAlbum={false}
-              />
-            ))}
-          </div>
-        )}
+        <h2 className="text-[20px] font-bold tracking-[-0.02em] mb-3">Morceaux</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-0.5">
+          {artistTracks.map((track, idx) => (
+            <TrackRow
+              key={track.id}
+              track={track}
+              index={idx}
+              contextQueue={artistTracks}
+              showAlbum={false}
+            />
+          ))}
+        </div>
       </section>
 
       {/* Albums */}
-      {(localArtistAlbums.length > 0 || albums.length > 0) && (
+      {artistAlbums.length > 0 && (
         <section>
           <h2 className="text-[20px] font-bold tracking-[-0.02em] mb-4">Albums</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-            {localArtistAlbums.map((album) => (
+            {artistAlbums.map((album) => (
               <AlbumCard
                 key={album.id}
                 album={album}
                 onPlayAlbum={(a) => a.tracks && playQueue(a.tracks, 0)}
               />
             ))}
-            {albums
-              .filter(
-                (a) =>
-                  !localArtistAlbums.some(
-                    (la) => la.title.toLowerCase() === a.title.toLowerCase()
-                  )
-              )
-              .map((album) => (
-                <AlbumCard key={album.id} album={album} />
-              ))}
           </div>
         </section>
       )}

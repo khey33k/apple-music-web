@@ -1,7 +1,6 @@
 import { Play } from 'lucide-react';
 import type { Album } from '../types/music';
 import { useMusic } from '../context/MusicContext';
-import { lookupITunesAlbum } from '../services/itunesApi';
 import { fetchServerAlbumTracks } from '../services/mediaServerApi';
 
 interface AlbumCardProps {
@@ -38,18 +37,6 @@ export function AlbumCard({ album, onPlayAlbum }: AlbumCardProps) {
         showToast("Impossible de charger l'album depuis votre serveur");
       }
       return;
-    }
-    if (album.source === 'itunes') {
-      try {
-        const { tracks } = await lookupITunesAlbum(album.id);
-        if (tracks.length > 0) {
-          playQueue(tracks, 0);
-        } else {
-          showToast('Aucun aperçu disponible pour cet album');
-        }
-      } catch {
-        showToast("Impossible de charger l'album");
-      }
     }
   };
 

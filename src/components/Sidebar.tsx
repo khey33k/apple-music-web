@@ -12,9 +12,10 @@ import {
   Music2,
   Plus,
   Radio,
+  RefreshCw,
   Search,
-  Send,
   Server,
+  Settings,
   SlidersHorizontal,
   Sun,
   Trophy,
@@ -50,6 +51,7 @@ export function Sidebar() {
 
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
 
   const handleCreatePlaylist = (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,79 +198,6 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* Sources & Integrations */}
-        <div>
-          <p className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--am-text-tertiary)]">
-            Sources
-          </p>
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => navigate({ section: 'server' })}
-              className={navItemClass(nav.section === 'server')}
-            >
-              <span className="text-violet-500">
-                <Server className="w-[17px] h-[17px]" />
-              </span>
-              <span className="flex-1 text-left truncate">Serveur Musical</span>
-              {mediaServerConfig.connected ? (
-                <span className="flex items-center gap-1.5 text-[11px] text-[var(--am-text-tertiary)]">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  {serverAlbums.length > 0 && (
-                    <span className="tabular-nums">{serverAlbums.length}</span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-500">
-                  Lossless
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate({ section: 'local' })}
-              className={navItemClass(nav.section === 'local')}
-            >
-              <span className="text-emerald-500">
-                <HardDrive className="w-[17px] h-[17px]" />
-              </span>
-              <span className="flex-1 text-left truncate">Fichiers locaux</span>
-              {localTracks.length > 0 && (
-                <span className="text-[11px] text-[var(--am-text-tertiary)] tabular-nums">
-                  {localTracks.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate({ section: 'telegram' })}
-              className={navItemClass(nav.section === 'telegram')}
-            >
-              <span className="text-sky-500">
-                <Send className="w-[17px] h-[17px]" />
-              </span>
-              <span className="flex-1 text-left truncate">Bot Telegram</span>
-              {telegramConfig.botUsername ? (
-                <span
-                  title={`Connecté à @${telegramConfig.botUsername}`}
-                  className="flex items-center gap-1.5 text-[11px] text-[var(--am-text-tertiary)]"
-                >
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  {telegramTracks.length > 0 && (
-                    <span className="tabular-nums">{telegramTracks.length}</span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">
-                  Lier
-                </span>
-              )}
-            </button>
-          </div>
-        </div>
-
         {/* Playlists */}
         <div>
           <div className="px-2.5 mb-1.5 flex items-center justify-between">
@@ -377,6 +306,69 @@ export function Sidebar() {
             {theme === 'dark' ? 'Clair' : 'Sombre'}
           </span>
         </button>
+
+        {/* Discreet Settings Popover for Sync / Local / Server */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setSettingsMenuOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[var(--am-text-tertiary)] hover:text-[var(--am-text)] hover:bg-[var(--am-bg-hover)] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Settings className="w-3.5 h-3.5" />
+              <span>Réglages</span>
+            </span>
+          </button>
+
+          {settingsMenuOpen && (
+            <div className="am-glass-popover absolute left-0 right-0 bottom-full mb-1.5 z-40 rounded-xl p-1.5 space-y-0.5 text-[12.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  navigate({ section: 'telegram' });
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[var(--am-bg-hover)] text-left cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[var(--am-text-secondary)]" />
+                <span className="flex-1 truncate">Synchronisation</span>
+                {telegramConfig.botUsername && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  navigate({ section: 'local' });
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[var(--am-bg-hover)] text-left cursor-pointer"
+              >
+                <HardDrive className="w-3.5 h-3.5 text-[var(--am-text-secondary)]" />
+                <span className="flex-1 truncate">Fichiers locaux</span>
+                {localTracks.length > 0 && (
+                  <span className="text-[11px] text-[var(--am-text-tertiary)] tabular-nums">
+                    {localTracks.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  navigate({ section: 'server' });
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[var(--am-bg-hover)] text-left cursor-pointer"
+              >
+                <Server className="w-3.5 h-3.5 text-[var(--am-text-secondary)]" />
+                <span className="flex-1 truncate">Serveur musical</span>
+                {mediaServerConfig.connected && serverAlbums.length > 0 && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                )}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );

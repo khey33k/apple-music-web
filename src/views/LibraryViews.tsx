@@ -115,15 +115,15 @@ export function LibrarySongsView({ mode }: { mode: 'recent' | 'songs' | 'favorit
           description={
             mode === 'favorites'
               ? 'Touchez le cœur sur n’importe quel morceau pour le retrouver ici instantanément.'
-              : 'Ajoutez des titres depuis le catalogue, importez vos fichiers MP3/FLAC ou synchronisez votre Bot Telegram.'
+              : 'Importez votre bibliothèque depuis les réglages pour retrouver tous vos morceaux ici.'
           }
           action={
             <button
               type="button"
-              onClick={() => navigate({ section: 'browse' })}
+              onClick={() => navigate({ section: 'telegram' })}
               className="px-5 py-2 rounded-lg bg-[var(--am-accent)] text-white text-[13.5px] font-semibold cursor-pointer"
             >
-              Explorer le catalogue
+              Configurer ma bibliothèque
             </button>
           }
         />
