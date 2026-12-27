@@ -54,33 +54,45 @@ export function saveAudioSettings(settings: AudioSettings): void {
 }
 
 /**
- * Lightweight 5-band Web Audio API Equalizer + Smooth Crossfade Gain Controller
- * Attached lazily on first user play gesture so iOS Safari AudioContext stays unlocked.
+ * Dual-Deck Web Audio DJ Mixer + Shared 5-Band Equalizer.
+ * Enables true smooth volume fading (GainNode) & outgoing DJ bass-sweep EVEN ON iOS SAFARI
+ * (where HTMLAudioElement.volume is read-only!).
  */
-export class WebAudioEqChain {
+export class DualDeckAudioMixer {
   private ctx: AudioContext | null = null;
-  private source: MediaElementAudioSourceNode | null = null;
-  private filters: BiquadFilterNode[] = [];
-  private gainNode: GainNode | null = null;
-  private attachedEl: HTMLAudioElement | null = null;
+  private sources: [MediaElementAudioSourceNode | null, MediaElementAudioSourceNode | null] = [null, null];
+  private deckGains: [GainNode | null, GainNode | null] = [null, null];
+  private deckHighPass: [BiquadFilterNode | null, BiquadFilterNode | null] = [null, null];
+  private masterGain: GainNode | null = null;
+  private eqFilters: BiquadFilterNode[] = [];
+  private attached = false;
 
-  attach(audioEl: HTMLAudioElement, bands: [number, number, number, number, number]) {
-    if (this.attachedEl === audioEl && this.ctx) {
+  attachDecks(
+    deckA: HTMLAudioElement,
+    deckB: HTMLAudioElement,
+    bands: [number, number, number, number, number],
+    masterVol: number
+  ): boolean {
+    if (this.attached && this.ctx) {
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
       }
       this.applyBands(bands);
-      return;
+      this.setMasterVolume(masterVol);
+      return true;
     }
 
     const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return false;
 
     try {
       const ctx = new AudioCtx();
-      const source = ctx.createMediaElementSource(audioEl);
-      const filters: BiquadFilterNode[] = EQ_FREQUENCIES.map((freq, idx) => {
+      const master = ctx.createGain();
+      master.gain.value = Math.max(0, Math.min(1, masterVol));
+
+      const eqFilters = EQ_FREQUENCIES.map((freq, idx) => {
         const f = ctx.createBiquadFilter();
         f.type = idx === 0 ? 'lowshelf' : idx === EQ_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking';
         f.frequency.value = freq;
@@ -88,24 +100,45 @@ export class WebAudioEqChain {
         f.gain.value = bands[idx] || 0;
         return f;
       });
-      const gain = ctx.createGain();
-      gain.gain.value = 1;
 
-      source.connect(filters[0]);
-      for (let i = 0; i < filters.length - 1; i++) {
-        filters[i].connect(filters[i + 1]);
+      for (let i = 0; i < eqFilters.length - 1; i++) {
+        eqFilters[i].connect(eqFilters[i + 1]);
       }
-      filters[filters.length - 1].connect(gain);
-      gain.connect(ctx.destination);
+      eqFilters[eqFilters.length - 1].connect(master);
+      master.connect(ctx.destination);
+
+      const decks: [HTMLAudioElement, HTMLAudioElement] = [deckA, deckB];
+      for (let i = 0; i < 2; i++) {
+        const src = ctx.createMediaElementSource(decks[i]);
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 20; // Transparent when not mixing
+        hp.Q.value = 0.7;
+
+        const gain = ctx.createGain();
+        gain.gain.value = i === 0 ? 1 : 0;
+
+        src.connect(hp);
+        hp.connect(gain);
+        gain.connect(eqFilters[0]);
+
+        this.sources[i] = src;
+        this.deckHighPass[i] = hp;
+        this.deckGains[i] = gain;
+      }
 
       this.ctx = ctx;
-      this.source = source;
-      this.filters = filters;
-      this.gainNode = gain;
-      this.attachedEl = audioEl;
+      this.eqFilters = eqFilters;
+      this.masterGain = master;
+      this.attached = true;
+      return true;
     } catch {
-      // Gracefully fall back to native <audio> playback if AudioContext fails
+      return false;
     }
+  }
+
+  isAttached(): boolean {
+    return this.attached && this.ctx !== null;
   }
 
   resume() {
@@ -114,33 +147,51 @@ export class WebAudioEqChain {
     }
   }
 
-  applyBands(bands: [number, number, number, number, number]) {
-    if (!this.ctx || this.filters.length !== 5) return;
-    const now = this.ctx.currentTime;
-    for (let i = 0; i < 5; i++) {
-      this.filters[i].gain.setTargetAtTime(bands[i] || 0, now, 0.04);
-    }
+  setMasterVolume(vol: number) {
+    if (!this.ctx || !this.masterGain) return;
+    const clamped = Math.max(0, Math.min(1, vol));
+    this.masterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.03);
   }
 
-  setFadeGain(value: number, rampSec = 0.08) {
-    if (!this.ctx || !this.gainNode) return;
-    const clamped = Math.max(0.001, Math.min(1, value));
+  setDeckGain(deckIdx: 0 | 1, gainVal: number, rampSec = 0.06) {
+    const node = this.deckGains[deckIdx];
+    if (!this.ctx || !node) return;
+    const clamped = Math.max(0, Math.min(1, gainVal));
     const now = this.ctx.currentTime;
-    this.gainNode.gain.cancelScheduledValues(now);
-    this.gainNode.gain.setTargetAtTime(clamped, now, Math.max(0.02, rampSec / 3));
+    node.gain.cancelScheduledValues(now);
+    node.gain.setTargetAtTime(clamped, now, Math.max(0.015, rampSec / 3));
+  }
+
+  /** Smoothly sweep high-pass filter during DJ AutoMix so outgoing & incoming basslines never clash */
+  setDeckBassSweep(deckIdx: 0 | 1, freqHz: number, rampSec = 0.25) {
+    const hp = this.deckHighPass[deckIdx];
+    if (!this.ctx || !hp) return;
+    const clamped = Math.max(20, Math.min(500, freqHz));
+    hp.frequency.setTargetAtTime(clamped, this.ctx.currentTime, Math.max(0.04, rampSec / 3));
+  }
+
+  applyBands(bands: [number, number, number, number, number]) {
+    if (!this.ctx || this.eqFilters.length !== 5) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 5; i++) {
+      this.eqFilters[i].gain.setTargetAtTime(bands[i] || 0, now, 0.04);
+    }
   }
 
   dispose() {
     try {
-      this.source?.disconnect();
+      this.sources[0]?.disconnect();
+      this.sources[1]?.disconnect();
       this.ctx?.close();
     } catch {
       // ignore
     }
     this.ctx = null;
-    this.source = null;
-    this.filters = [];
-    this.gainNode = null;
-    this.attachedEl = null;
+    this.sources = [null, null];
+    this.deckGains = [null, null];
+    this.deckHighPass = [null, null];
+    this.masterGain = null;
+    this.eqFilters = [];
+    this.attached = false;
   }
 }

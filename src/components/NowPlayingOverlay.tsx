@@ -21,6 +21,7 @@ import {
 import { useMusic } from '../context/MusicContext';
 import { formatRemaining, formatTime } from '../utils/format';
 import { upgradeArtwork } from '../services/itunesApi';
+import { AppleScrubber } from './AppleScrubber';
 
 interface LyricLine {
   time: number | null;
@@ -194,11 +195,11 @@ export function NowPlayingOverlay() {
   const upcoming = queueIndex >= 0 ? queue.slice(queueIndex + 1) : [];
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
-  // Interactive swipe-down handlers (ignored when touching range sliders or scrolled lists)
+  // Interactive swipe-down handlers (ignored when touching interactive scrubbers/sliders!)
   const handleTouchStart = (e: React.TouchEvent) => {
     if (mobileMode !== 'player') return;
     const target = e.target as HTMLElement | null;
-    if (target?.tagName === 'INPUT') return;
+    if (target?.tagName === 'INPUT' || target?.closest('[role="slider"]')) return;
     dragStartYRef.current = e.touches[0]?.clientY ?? null;
     dragStartTimeRef.current = performance.now();
     setIsDragging(false);
@@ -491,28 +492,26 @@ export function NowPlayingOverlay() {
                   </div>
                 </div>
 
-                {/* Thick Translucent iOS Progress Scrubber */}
-                <div className="space-y-1.5">
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration || 1}
-                    step={0.1}
-                    value={Math.min(currentTime, duration || 1)}
-                    onChange={(e) => seekTo(parseFloat(e.target.value))}
-                    aria-label="Progression"
-                    className="am-ios-scrubber w-full block"
-                    style={{
-                      background: `linear-gradient(to right, rgba(255,255,255,0.85) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
-                      height: '7px',
-                      borderRadius: '999px',
-                    }}
-                  />
-                  <div className="flex items-center justify-between text-[12px] font-medium tabular-nums text-white/55">
-                    <span>{formatTime(currentTime)}</span>
-                    <span>{formatRemaining(currentTime, duration)}</span>
-                  </div>
-                </div>
+                {/* Thick Tactile iOS Progress Scrubber (expands smoothly on touch/drag, seeks cleanly on release!) */}
+                <AppleScrubber
+                  value={currentTime}
+                  max={duration || currentTrack.duration || 1}
+                  onChange={() => {}}
+                  onCommit={seekTo}
+                  ariaLabel="Progression du morceau"
+                  renderFooter={({ scrubbing, displayValue }) => (
+                    <div
+                      className={`flex items-center justify-between text-[12px] font-medium tabular-nums transition-colors duration-200 ${
+                        scrubbing ? 'text-white' : 'text-white/55'
+                      }`}
+                    >
+                      <span>{formatTime(displayValue)}</span>
+                      <span>
+                        {formatRemaining(displayValue, duration || currentTrack.duration || 0)}
+                      </span>
+                    </div>
+                  )}
+                />
 
                 {/* Large Clean iOS Transport Trio */}
                 <div className="flex items-center justify-around py-1">
@@ -546,13 +545,13 @@ export function NowPlayingOverlay() {
                   </button>
                 </div>
 
-                {/* Minimal Volume Slider */}
+                {/* Tactile Volume Scrubber */}
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
                     onClick={toggleMute}
                     aria-label="Couper le son"
-                    className="text-white/55 active:scale-90 transition-transform"
+                    className="text-white/55 active:scale-90 transition-transform shrink-0"
                   >
                     {effectiveVolume === 0 ? (
                       <VolumeX className="w-4 h-4" />
@@ -560,23 +559,15 @@ export function NowPlayingOverlay() {
                       <Volume1 className="w-4 h-4" />
                     )}
                   </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={effectiveVolume}
-                    onChange={(e) => setVolume(parseFloat(e.target.value))}
-                    aria-label="Volume"
-                    className="am-ios-scrubber flex-1 min-w-0"
-                    style={{
-                      background: `linear-gradient(to right, rgba(255,255,255,0.85) ${
-                        effectiveVolume * 100
-                      }%, rgba(255,255,255,0.22) ${effectiveVolume * 100}%)`,
-                      height: '6px',
-                      borderRadius: '999px',
-                    }}
-                  />
+                  <div className="flex-1 min-w-0">
+                    <AppleScrubber
+                      value={effectiveVolume}
+                      max={1}
+                      onChange={setVolume}
+                      ariaLabel="Volume"
+                      compact
+                    />
+                  </div>
                   <Volume2 className="w-4 h-4 text-white/55 shrink-0" />
                 </div>
               </div>
@@ -796,31 +787,33 @@ export function NowPlayingOverlay() {
                 </button>
               </div>
 
-              <div className="w-full mt-5 space-y-1.5">
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 1}
-                  step={0.1}
-                  value={Math.min(currentTime, duration || 1)}
-                  onChange={(e) => seekTo(parseFloat(e.target.value))}
-                  aria-label="Progression"
-                  className="am-slider w-full"
-                  style={{
-                    background: `linear-gradient(to right, rgba(255,255,255,0.92) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
-                    height: '5px',
-                    borderRadius: '999px',
-                  }}
-                />
-                <div className="flex items-center justify-between text-[11.5px] tabular-nums text-white/60">
-                  <span>{formatTime(currentTime)}</span>
-                  {currentTrack.audioQuality && (
-                    <span className="px-2 py-0.5 rounded bg-white/12 text-[10px] font-bold uppercase tracking-wider text-white/80">
-                      {currentTrack.source === 'telegram' ? 'Telegram' : currentTrack.audioQuality}
-                    </span>
+              <div className="w-full mt-5">
+                <AppleScrubber
+                  value={currentTime}
+                  max={duration || currentTrack.duration || 1}
+                  onChange={() => {}}
+                  onCommit={seekTo}
+                  ariaLabel="Progression du morceau"
+                  renderFooter={({ scrubbing, displayValue }) => (
+                    <div
+                      className={`flex items-center justify-between text-[11.5px] tabular-nums transition-colors ${
+                        scrubbing ? 'text-white' : 'text-white/60'
+                      }`}
+                    >
+                      <span>{formatTime(displayValue)}</span>
+                      {currentTrack.audioQuality && (
+                        <span className="px-2 py-0.5 rounded bg-white/12 text-[10px] font-bold uppercase tracking-wider text-white/80">
+                          {currentTrack.source === 'telegram'
+                            ? 'Telegram'
+                            : currentTrack.audioQuality}
+                        </span>
+                      )}
+                      <span>
+                        {formatRemaining(displayValue, duration || currentTrack.duration || 0)}
+                      </span>
+                    </div>
                   )}
-                  <span>{formatRemaining(currentTime, duration)}</span>
-                </div>
+                />
               </div>
 
               <div className="w-full mt-5 flex items-center justify-between max-w-[310px]">
@@ -883,7 +876,7 @@ export function NowPlayingOverlay() {
                   type="button"
                   onClick={toggleMute}
                   aria-label={effectiveVolume === 0 ? 'Réactiver le son' : 'Couper le son'}
-                  className="text-white/70 hover:text-white cursor-pointer"
+                  className="text-white/70 hover:text-white cursor-pointer shrink-0"
                 >
                   {effectiveVolume === 0 ? (
                     <VolumeX className="w-4 h-4" />
@@ -891,23 +884,15 @@ export function NowPlayingOverlay() {
                     <Volume2 className="w-4 h-4" />
                   )}
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={effectiveVolume}
-                  onChange={(e) => setVolume(parseFloat(e.target.value))}
-                  aria-label="Volume"
-                  className="am-slider flex-1 min-w-0"
-                  style={{
-                    background: `linear-gradient(to right, rgba(255,255,255,0.88) ${
-                      effectiveVolume * 100
-                    }%, rgba(255,255,255,0.22) ${effectiveVolume * 100}%)`,
-                    height: '4px',
-                    borderRadius: '999px',
-                  }}
-                />
+                <div className="flex-1 min-w-0">
+                  <AppleScrubber
+                    value={effectiveVolume}
+                    max={1}
+                    onChange={setVolume}
+                    ariaLabel="Volume"
+                    compact
+                  />
+                </div>
               </div>
             </div>
 

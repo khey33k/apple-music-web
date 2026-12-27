@@ -28,9 +28,9 @@ import {
   removeOfflineTrack,
 } from '../services/offlineCache';
 import {
+  DualDeckAudioMixer,
   loadAudioSettings,
   saveAudioSettings,
-  WebAudioEqChain,
 } from '../services/audioEngine';
 import {
   fetchServerOverview,
@@ -1024,11 +1024,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ========================
-  // AUDIO PLAYER ENGINE (Dual-Deck for AutoMix DJ + Preload)
+  // AUDIO PLAYER ENGINE (True Symmetrical Dual-Deck Swap for Zero-Stutter AutoMix DJ!)
   // ========================
+  const SILENT_WAV_URI =
+    'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+  const decksRef = useRef<[HTMLAudioElement | null, HTMLAudioElement | null]>([null, null]);
+  const activeDeckIdxRef = useRef<0 | 1>(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const preloadAudioRef = useRef<HTMLAudioElement | null>(null);
-  const eqChainRef = useRef<WebAudioEqChain | null>(null);
+  const mixerRef = useRef<DualDeckAudioMixer | null>(null);
+  const standbyUnlockedRef = useRef<boolean>(false);
   const preloadedTrackIdRef = useRef<string | null>(null);
   const crossfadeTriggeredRef = useRef<boolean>(false);
   const mixTimerRef = useRef<number | null>(null);
@@ -1070,20 +1075,65 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const offlineIdsRef = useRef(offlineIds);
   offlineIdsRef.current = offlineIds;
 
-  // Apply Web Audio 5-Band EQ whenever preset or bands change
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audioSettings.eqPreset !== 'off') {
-      if (!eqChainRef.current) eqChainRef.current = new WebAudioEqChain();
-      // Attach on CORS-safe tracks (Telegram, Local, Navidrome, Offline)
-      if (currentTrack && currentTrack.source !== 'itunes') {
-        eqChainRef.current.attach(audio, audioSettings.eqBands);
-      }
-    } else if (eqChainRef.current) {
-      eqChainRef.current.applyBands([0, 0, 0, 0, 0]);
+  // Unlock standby deck & Web Audio mixer inside a direct user tap so iOS Safari allows AutoMix
+  const unlockDualDecksForIOS = useCallback(() => {
+    const [deckA, deckB] = decksRef.current;
+    if (!deckA || !deckB) return;
+
+    const standbyIdx: 0 | 1 = activeDeckIdxRef.current === 0 ? 1 : 0;
+    const standby = decksRef.current[standbyIdx];
+    if (standby && !standbyUnlockedRef.current && !standby.src) {
+      standbyUnlockedRef.current = true;
+      standby.muted = true;
+      standby.src = SILENT_WAV_URI;
+      standby
+        .play()
+        .then(() => {
+          standby.pause();
+          standby.currentTime = 0;
+          standby.muted = false;
+          if (standby.src === SILENT_WAV_URI) standby.removeAttribute('src');
+        })
+        .catch(() => {
+          standbyUnlockedRef.current = false;
+        });
     }
-  }, [audioSettings.eqPreset, audioSettings.eqBands, currentTrack?.id]);
+
+    if (mixerRef.current?.isAttached()) {
+      mixerRef.current.resume();
+    }
+  }, []);
+
+  // Apply Web Audio 5-Band EQ & Dual-Deck Mixer whenever settings change
+  useEffect(() => {
+    const [deckA, deckB] = decksRef.current;
+    if (!deckA || !deckB) return;
+    const needsMixer =
+      audioSettings.eqPreset !== 'off' ||
+      audioSettings.autoMix ||
+      audioSettings.crossfadeSeconds > 0;
+
+    if (needsMixer && currentTrack && currentTrack.source !== 'itunes') {
+      if (!mixerRef.current) mixerRef.current = new DualDeckAudioMixer();
+      const ok = mixerRef.current.attachDecks(
+        deckA,
+        deckB,
+        audioSettings.eqBands,
+        isMutedRef.current ? 0 : volumeRef.current
+      );
+      if (ok) {
+        deckA.volume = 1;
+        deckB.volume = 1;
+        if (!isMixingRef.current) {
+          const active = activeDeckIdxRef.current;
+          mixerRef.current.setDeckGain(active, 1, 0.05);
+          mixerRef.current.setDeckGain(active === 0 ? 1 : 0, 0, 0.05);
+        }
+      }
+    } else if (mixerRef.current?.isAttached()) {
+      mixerRef.current.applyBands([0, 0, 0, 0, 0]);
+    }
+  }, [audioSettings.eqPreset, audioSettings.eqBands, audioSettings.autoMix, audioSettings.crossfadeSeconds, currentTrack?.id]);
 
   // Accumulate Replay listening seconds cleanly while playing
   useEffect(() => {
@@ -1118,41 +1168,55 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       window.clearInterval(mixTimerRef.current);
       mixTimerRef.current = null;
     }
+    const activeIdx = activeDeckIdxRef.current;
+    const standbyIdx: 0 | 1 = activeIdx === 0 ? 1 : 0;
+    const standby = decksRef.current[standbyIdx];
+    const active = decksRef.current[activeIdx];
+
     if (isMixingRef.current) {
       isMixingRef.current = false;
       setIsMixingNow(false);
       setMixingNextTrack(null);
-      if (preloadAudioRef.current) {
-        preloadAudioRef.current.pause();
-        preloadAudioRef.current.muted = true;
-        preloadAudioRef.current.volume = 0;
+      if (standby) {
+        standby.pause();
+        standby.muted = false;
+      }
+      if (mixerRef.current?.isAttached()) {
+        mixerRef.current.setDeckGain(activeIdx, 1, 0.05);
+        mixerRef.current.setDeckBassSweep(activeIdx, 20, 0.05);
+        mixerRef.current.setDeckGain(standbyIdx, 0, 0.05);
+        mixerRef.current.setDeckBassSweep(standbyIdx, 20, 0.05);
+      } else if (active) {
+        active.volume = isMutedRef.current ? 0 : volumeRef.current;
       }
     }
   }, []);
 
-  // Initialize Audio element + Secondary Deck (Preloader & AutoMix DJ Blend Deck)
+  // Initialize Symmetrical Dual Decks (Deck A & Deck B) for Zero-Stutter AutoMix DJ
   useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audio.crossOrigin = 'anonymous';
-    audio.volume = volume;
-    audioRef.current = audio;
+    const deckA = new Audio();
+    deckA.preload = 'auto';
+    deckA.crossOrigin = 'anonymous';
+    deckA.volume = volume;
 
-    const preloader = new Audio();
-    preloader.preload = 'auto';
-    preloader.muted = true;
-    preloader.volume = 0;
-    preloadAudioRef.current = preloader;
+    const deckB = new Audio();
+    deckB.preload = 'auto';
+    deckB.crossOrigin = 'anonymous';
+    deckB.volume = 0;
 
-    const syncMediaPosition = () => {
+    decksRef.current = [deckA, deckB];
+    activeDeckIdxRef.current = 0;
+    audioRef.current = deckA;
+
+    const syncMediaPosition = (el: HTMLAudioElement) => {
       if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
-        const dur = audio.duration;
-        const pos = audio.currentTime;
+        const dur = el.duration;
+        const pos = el.currentTime;
         if (Number.isFinite(dur) && dur > 0 && Number.isFinite(pos) && pos >= 0 && pos <= dur) {
           try {
             navigator.mediaSession.setPositionState({
               duration: dur,
-              playbackRate: audio.playbackRate || 1,
+              playbackRate: el.playbackRate || 1,
               position: pos,
             });
           } catch {
@@ -1162,12 +1226,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const advanceToNext = () => {
+    const advanceToNext = (el: HTMLAudioElement) => {
       const q = queueRef.current;
       const idx = queueIndexRef.current;
       if (repeatRef.current === 'one') {
-        audio.currentTime = 0;
-        audio.play().catch(() => {});
+        el.currentTime = 0;
+        el.play().catch(() => {});
         return;
       }
       if (q.length === 0) return;
@@ -1189,30 +1253,61 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     };
 
     const preloadNextTrack = async (nextT: Track) => {
-      if (!preloadAudioRef.current || preloadedTrackIdRef.current === nextT.id) return;
+      const standbyIdx: 0 | 1 = activeDeckIdxRef.current === 0 ? 1 : 0;
+      const standby = decksRef.current[standbyIdx];
+      if (!standby || preloadedTrackIdRef.current === nextT.id || isMixingRef.current) return;
+
       preloadedTrackIdRef.current = nextT.id;
-      preloadAudioRef.current.crossOrigin = nextT.source === 'itunes' ? null : 'anonymous';
+      standby.crossOrigin = nextT.source === 'itunes' ? null : 'anonymous';
+      standby.muted = false;
+      if (mixerRef.current?.isAttached()) {
+        standby.volume = 1;
+        mixerRef.current.setDeckGain(standbyIdx, 0, 0.02);
+        mixerRef.current.setDeckBassSweep(standbyIdx, 20, 0.02);
+      } else {
+        standby.volume = 0;
+      }
+
       if (offlineIdsRef.current.has(nextT.id)) {
         const blobUrl = await getOfflineAudioUrl(nextT.id);
-        if (blobUrl && preloadAudioRef.current && preloadedTrackIdRef.current === nextT.id) {
-          preloadAudioRef.current.src = blobUrl;
-          preloadAudioRef.current.load();
+        if (blobUrl && preloadedTrackIdRef.current === nextT.id) {
+          standby.src = blobUrl;
+          standby.load();
         }
       } else if (nextT.source === 'telegram' && nextT.telegramFileId && telegramTokenRef.current) {
-        preloadAudioRef.current.src = buildTelegramStreamUrl(
-          telegramTokenRef.current,
-          nextT.telegramFileId
-        );
-        preloadAudioRef.current.load();
+        standby.src = buildTelegramStreamUrl(telegramTokenRef.current, nextT.telegramFileId);
+        standby.load();
       } else if (nextT.audioUrl) {
-        preloadAudioRef.current.src = nextT.audioUrl;
-        preloadAudioRef.current.load();
+        standby.src = nextT.audioUrl;
+        standby.load();
       }
     };
 
     const startDualDeckAutoMix = (target: { track: Track; index: number }, mixSec: number) => {
-      const incoming = preloadAudioRef.current;
-      if (!incoming || !incoming.src || isMixingRef.current) return;
+      const outgoingIdx = activeDeckIdxRef.current;
+      const incomingIdx: 0 | 1 = outgoingIdx === 0 ? 1 : 0;
+      const outgoing = decksRef.current[outgoingIdx];
+      const incoming = decksRef.current[incomingIdx];
+
+      if (!outgoing || !incoming || !incoming.src || isMixingRef.current) return;
+      // Wait until incoming deck has buffered enough audio frames to start cleanly
+      if (incoming.readyState < 2) return;
+
+      // Ensure Web Audio Dual-Deck mixer is attached for smooth GainNode fades (works on iPhone Safari!)
+      if (target.track.source !== 'itunes') {
+        if (!mixerRef.current) mixerRef.current = new DualDeckAudioMixer();
+        const attached = mixerRef.current.attachDecks(
+          deckA,
+          deckB,
+          audioSettingsRef.current.eqBands,
+          isMutedRef.current ? 0 : volumeRef.current
+        );
+        if (attached) {
+          deckA.volume = 1;
+          deckB.volume = 1;
+          mixerRef.current.resume();
+        }
+      }
 
       isMixingRef.current = true;
       setIsMixingNow(true);
@@ -1220,62 +1315,89 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
       const skipIntro = audioSettingsRef.current.autoMixSkipIntro && target.track.duration > 45;
       try {
-        incoming.currentTime = skipIntro ? 3.5 : 0;
+        if (skipIntro && incoming.duration > 30) {
+          incoming.currentTime = 3.5;
+        } else {
+          incoming.currentTime = 0;
+        }
       } catch {
-        // ignore if metadata not yet seekable
+        // ignore if not seekable yet
       }
+
+      const useMixer = Boolean(mixerRef.current?.isAttached());
       incoming.muted = false;
-      incoming.volume = 0.01;
+      if (useMixer) {
+        incoming.volume = 1;
+        mixerRef.current!.setDeckGain(incomingIdx, 0.01, 0.02);
+        mixerRef.current!.setDeckBassSweep(incomingIdx, 20, 0.02);
+      } else {
+        incoming.volume = 0.01;
+      }
+
       incoming.play().catch(() => {
-        // If browser blocks secondary deck play, fall back cleanly to normal transition
         cancelActiveMix();
       });
 
       const startedAt = performance.now();
-      const totalMs = Math.max(2500, mixSec * 1000);
+      const remainingMs = Math.max(2000, ((outgoing.duration || 0) - (outgoing.currentTime || 0)) * 1000);
+      const totalMs = Math.max(2000, Math.min(mixSec * 1000, remainingMs - 250));
 
       mixTimerRef.current = window.setInterval(() => {
+        if (!isMixingRef.current) return;
         const elapsed = performance.now() - startedAt;
         const p = Math.min(1, elapsed / totalMs);
         const baseVol = isMutedRef.current ? 0 : volumeRef.current;
 
-        // Equal-power DJ S-curve (cos out / sin in) — smooth constant energy!
+        // Equal-power DJ S-curve (cos out / sin in) + gentle outgoing bass sweep (20Hz -> 280Hz)
         const outGain = Math.cos(p * Math.PI * 0.5);
         const inGain = Math.sin(p * Math.PI * 0.5);
 
-        audio.volume = Math.max(0, baseVol * outGain);
-        eqChainRef.current?.setFadeGain(Math.max(0.01, outGain), 0.12);
-        incoming.volume = Math.max(0, baseVol * inGain);
+        if (mixerRef.current?.isAttached()) {
+          mixerRef.current.setDeckGain(outgoingIdx, outGain, 0.08);
+          mixerRef.current.setDeckBassSweep(outgoingIdx, 20 + p * 260, 0.12);
+          mixerRef.current.setDeckGain(incomingIdx, inGain, 0.08);
+        } else {
+          outgoing.volume = Math.max(0, baseVol * outGain);
+          incoming.volume = Math.max(0, baseVol * inGain);
+        }
 
-        if (p >= 1 || audio.ended) {
+        if (p >= 1 || outgoing.ended) {
           if (mixTimerRef.current) {
             window.clearInterval(mixTimerRef.current);
             mixTimerRef.current = null;
           }
-          // Hand off seamlessly to main deck at exact incoming position
-          const handoffPos = incoming.currentTime || (skipIntro ? 3.5 : 0);
-          const handoffSrc = incoming.src;
-          incoming.pause();
-          incoming.muted = true;
-          incoming.volume = 0;
+
+          // TRUE ZERO-STUTTER DECK SWAP: incoming keeps playing untouched — zero reload!
+          outgoing.pause();
+          outgoing.currentTime = 0;
+
+          activeDeckIdxRef.current = incomingIdx;
+          audioRef.current = incoming;
+
+          if (mixerRef.current?.isAttached()) {
+            mixerRef.current.setDeckGain(outgoingIdx, 0, 0.04);
+            mixerRef.current.setDeckBassSweep(outgoingIdx, 20, 0.04);
+            mixerRef.current.setDeckGain(incomingIdx, 1, 0.06);
+            mixerRef.current.setDeckBassSweep(incomingIdx, 20, 0.06);
+          } else {
+            outgoing.volume = 0;
+            incoming.volume = baseVol;
+          }
 
           isMixingRef.current = false;
           setIsMixingNow(false);
           setMixingNextTrack(null);
 
+          // Mark lastTrackIdRef BEFORE setQueueIndex so the useEffect does NOT restart incoming!
           lastTrackIdRef.current = target.track.id;
           preloadedTrackIdRef.current = null;
           crossfadeTriggeredRef.current = false;
 
-          audio.crossOrigin = target.track.source === 'itunes' ? null : 'anonymous';
-          audio.src = handoffSrc;
-          audio.volume = baseVol;
-          eqChainRef.current?.setFadeGain(1, 0.1);
-          audio.currentTime = handoffPos;
-          audio.play().catch(() => {});
-
           setQueueIndex(target.index);
-          setDuration(target.track.duration || 0);
+          setCurrentTime(incoming.currentTime || 0);
+          setDuration(Number.isFinite(incoming.duration) && incoming.duration > 0 ? incoming.duration : target.track.duration || 0);
+          syncMediaPosition(incoming);
+
           setHistory((prev) => [target.track, ...prev.filter((t) => t.id !== target.track.id)].slice(0, 40));
           setRecentlyPlayed((prev) => [target.track, ...prev.filter((t) => t.id !== target.track.id)].slice(0, 30));
           const primaryA = stripFeaturing(target.track.artist) || target.track.artist;
@@ -1285,132 +1407,178 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             trackPlays: { ...prev.trackPlays, [target.track.id]: (prev.trackPlays[target.track.id] || 0) + 1 },
             artistPlays: { ...prev.artistPlays, [primaryA]: (prev.artistPlays[primaryA] || 0) + 1 },
           }));
-        }
-      }, 60);
-    };
 
-    const onTimeUpdate = () => {
-      const pos = audio.currentTime || 0;
-      const dur = audio.duration || 0;
-      setCurrentTime(pos);
-
-      const settings = audioSettingsRef.current;
-      const target = getUpcomingTarget(queueRef.current, queueIndexRef.current);
-
-      // 1. Preload next track 18s before end for instant gapless / AutoMix handoff
-      if (dur > 20 && dur - pos <= 18 && target) {
-        preloadNextTrack(target.track);
-      }
-
-      // 2. Mode Mixage (Apple Music AutoMix Dual-Deck DJ Blend)
-      if (
-        settings.autoMix &&
-        target &&
-        target.track.id !== queueRef.current[queueIndexRef.current]?.id &&
-        dur > settings.autoMixSeconds + 8 &&
-        dur - pos <= settings.autoMixSeconds &&
-        !isMixingRef.current
-      ) {
-        startDualDeckAutoMix(target, settings.autoMixSeconds);
-        return;
-      }
-
-      // 3. Standard Crossfade ramp-out when AutoMix is off
-      const cf = settings.crossfadeSeconds;
-      if (!settings.autoMix && cf > 0 && dur > cf + 4 && !crossfadeTriggeredRef.current) {
-        const remaining = dur - pos;
-        const baseVol = isMutedRef.current ? 0 : volumeRef.current;
-        if (remaining <= cf && remaining > 0.35) {
-          const ratio = Math.max(0.05, remaining / cf);
-          audio.volume = baseVol * ratio;
-          eqChainRef.current?.setFadeGain(ratio, 0.15);
-        } else if (remaining <= 0.35) {
-          crossfadeTriggeredRef.current = true;
-          audio.volume = baseVol;
-          eqChainRef.current?.setFadeGain(1, 0.2);
-          advanceToNext();
-        }
-      }
-    };
-
-    const onLoadedMetadata = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setDuration(audio.duration);
-        syncMediaPosition();
-      }
-      setIsLoadingAudio(false);
-    };
-    const onWaiting = () => setIsLoadingAudio(true);
-    const onCanPlay = () => setIsLoadingAudio(false);
-    const onPlay = () => {
-      setIsPlaying(true);
-      eqChainRef.current?.resume();
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
-      syncMediaPosition();
-    };
-    const onPause = () => {
-      setIsPlaying(false);
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-      syncMediaPosition();
-    };
-    const onSeeked = () => syncMediaPosition();
-    const onEnded = () => advanceToNext();
-    const onError = () => {
-      setIsLoadingAudio(false);
-      setIsPlaying(false);
-      const q = queueRef.current;
-      const idx = queueIndexRef.current;
-      const active = idx >= 0 && idx < q.length ? q[idx] : null;
-      // If /api/telegram/stream is unavailable on a static-only host, try direct Telegram file URL once
-      if (
-        active?.source === 'telegram' &&
-        active.telegramFileId &&
-        audio.src.includes('/api/telegram/stream') &&
-        !audio.dataset.fallbackTried
-      ) {
-        const savedToken = loadTelegramConfig().token;
-        if (savedToken) {
-          audio.dataset.fallbackTried = '1';
-          resolveTelegramDirectUrl(savedToken, active.telegramFileId)
-            .then((directUrl) => {
-              audio.src = directUrl;
-              audio.play().catch(() => {});
-            })
-            .catch(() => {
-              showToast('Impossible de lire cet audio Telegram (vérifiez votre token dans Bot Telegram).');
+          if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: target.track.title,
+              artist: target.track.artist,
+              album: target.track.album,
+              artwork: target.track.artworkUrl
+                ? [
+                    { src: target.track.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
+                    { src: target.track.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
+                  ]
+                : [],
             });
+          }
+        }
+      }, 50);
+    };
+
+    const bindDeckListeners = (el: HTMLAudioElement, deckIdx: 0 | 1) => {
+      const isActive = () => activeDeckIdxRef.current === deckIdx;
+
+      const onTimeUpdate = () => {
+        if (!isActive()) return;
+        const pos = el.currentTime || 0;
+        const dur = el.duration || 0;
+        setCurrentTime(pos);
+
+        const settings = audioSettingsRef.current;
+        const target = getUpcomingTarget(queueRef.current, queueIndexRef.current);
+
+        // 1. Preload next track onto standby deck 20s before end
+        if (dur > 18 && dur - pos <= Math.max(20, settings.autoMixSeconds + 12) && target) {
+          preloadNextTrack(target.track);
+        }
+
+        // 2. Mode Mixage (Apple Music AutoMix Dual-Deck DJ Blend)
+        if (
+          settings.autoMix &&
+          target &&
+          target.track.id !== queueRef.current[queueIndexRef.current]?.id &&
+          dur > settings.autoMixSeconds + 5 &&
+          dur - pos <= settings.autoMixSeconds &&
+          dur - pos > 1.0 &&
+          !isMixingRef.current
+        ) {
+          startDualDeckAutoMix(target, settings.autoMixSeconds);
           return;
         }
-      }
+
+        // 3. Standard Crossfade ramp-out when AutoMix is off
+        const cf = settings.crossfadeSeconds;
+        if (!settings.autoMix && cf > 0 && dur > cf + 4 && !crossfadeTriggeredRef.current) {
+          const remaining = dur - pos;
+          const baseVol = isMutedRef.current ? 0 : volumeRef.current;
+          if (remaining <= cf && remaining > 0.35) {
+            const ratio = Math.max(0.05, remaining / cf);
+            if (mixerRef.current?.isAttached()) {
+              mixerRef.current.setDeckGain(deckIdx, ratio, 0.12);
+            } else {
+              el.volume = baseVol * ratio;
+            }
+          } else if (remaining <= 0.35) {
+            crossfadeTriggeredRef.current = true;
+            if (mixerRef.current?.isAttached()) {
+              mixerRef.current.setDeckGain(deckIdx, 1, 0.1);
+            } else {
+              el.volume = baseVol;
+            }
+            advanceToNext(el);
+          }
+        }
+      };
+
+      const onLoadedMetadata = () => {
+        if (!isActive()) return;
+        if (Number.isFinite(el.duration) && el.duration > 0) {
+          setDuration(el.duration);
+          syncMediaPosition(el);
+        }
+        setIsLoadingAudio(false);
+      };
+      const onWaiting = () => {
+        if (isActive()) setIsLoadingAudio(true);
+      };
+      const onCanPlay = () => {
+        if (isActive()) setIsLoadingAudio(false);
+      };
+      const onPlay = () => {
+        if (!isActive()) return;
+        setIsPlaying(true);
+        mixerRef.current?.resume();
+        if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+        syncMediaPosition(el);
+      };
+      const onPause = () => {
+        if (!isActive()) return;
+        setIsPlaying(false);
+        if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+        syncMediaPosition(el);
+      };
+      const onSeeked = () => {
+        if (isActive()) syncMediaPosition(el);
+      };
+      const onEnded = () => {
+        if (!isActive() || isMixingRef.current) return;
+        advanceToNext(el);
+      };
+      const onError = () => {
+        if (!isActive()) return;
+        setIsLoadingAudio(false);
+        setIsPlaying(false);
+        const q = queueRef.current;
+        const idx = queueIndexRef.current;
+        const active = idx >= 0 && idx < q.length ? q[idx] : null;
+        if (
+          active?.source === 'telegram' &&
+          active.telegramFileId &&
+          el.src.includes('/api/telegram/stream') &&
+          !el.dataset.fallbackTried
+        ) {
+          const savedToken = loadTelegramConfig().token;
+          if (savedToken) {
+            el.dataset.fallbackTried = '1';
+            resolveTelegramDirectUrl(savedToken, active.telegramFileId)
+              .then((directUrl) => {
+                el.src = directUrl;
+                el.play().catch(() => {});
+              })
+              .catch(() => {
+                showToast('Impossible de lire cet audio Telegram (vérifiez votre token dans Bot Telegram).');
+              });
+          }
+        }
+      };
+
+      el.addEventListener('timeupdate', onTimeUpdate);
+      el.addEventListener('loadedmetadata', onLoadedMetadata);
+      el.addEventListener('waiting', onWaiting);
+      el.addEventListener('canplay', onCanPlay);
+      el.addEventListener('play', onPlay);
+      el.addEventListener('pause', onPause);
+      el.addEventListener('seeked', onSeeked);
+      el.addEventListener('ended', onEnded);
+      el.addEventListener('error', onError);
+
+      return () => {
+        el.removeEventListener('timeupdate', onTimeUpdate);
+        el.removeEventListener('loadedmetadata', onLoadedMetadata);
+        el.removeEventListener('waiting', onWaiting);
+        el.removeEventListener('canplay', onCanPlay);
+        el.removeEventListener('play', onPlay);
+        el.removeEventListener('pause', onPause);
+        el.removeEventListener('seeked', onSeeked);
+        el.removeEventListener('ended', onEnded);
+        el.removeEventListener('error', onError);
+      };
     };
 
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('loadedmetadata', onLoadedMetadata);
-    audio.addEventListener('waiting', onWaiting);
-    audio.addEventListener('canplay', onCanPlay);
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-    audio.addEventListener('seeked', onSeeked);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onError);
+    const unbindA = bindDeckListeners(deckA, 0);
+    const unbindB = bindDeckListeners(deckB, 1);
 
     return () => {
       cancelActiveMix();
-      audio.pause();
-      audio.src = '';
-      preloader.src = '';
-      eqChainRef.current?.dispose();
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
-      audio.removeEventListener('waiting', onWaiting);
-      audio.removeEventListener('canplay', onCanPlay);
-      audio.removeEventListener('play', onPlay);
-      audio.removeEventListener('pause', onPause);
-      audio.removeEventListener('seeked', onSeeked);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('error', onError);
+      deckA.pause();
+      deckA.src = '';
+      deckB.pause();
+      deckB.src = '';
+      mixerRef.current?.dispose();
+      unbindA();
+      unbindB();
     };
-  }, [getUpcomingTarget, cancelActiveMix]);
+  }, [getUpcomingTarget, cancelActiveMix, showToast]);
 
   // Load & auto-play when currentTrack changes
   const lastTrackIdRef = useRef<string | null>(null);
@@ -1434,23 +1602,52 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     audio.crossOrigin = currentTrack.source === 'itunes' ? null : 'anonymous';
 
     const playResolvedUrl = (srcUrl: string) => {
+      const [deckA, deckB] = decksRef.current;
+      const activeIdx = activeDeckIdxRef.current;
+      const standbyIdx: 0 | 1 = activeIdx === 0 ? 1 : 0;
+
       audio.src = srcUrl;
-      // Attach Web Audio EQ only if user enabled an EQ preset & track is CORS-safe
-      if (audioSettingsRef.current.eqPreset !== 'off' && currentTrack.source !== 'itunes') {
-        if (!eqChainRef.current) eqChainRef.current = new WebAudioEqChain();
-        eqChainRef.current.attach(audio, audioSettingsRef.current.eqBands);
+      const needsMixer =
+        (audioSettingsRef.current.eqPreset !== 'off' ||
+          audioSettingsRef.current.autoMix ||
+          audioSettingsRef.current.crossfadeSeconds > 0) &&
+        currentTrack.source !== 'itunes';
+
+      if (needsMixer && deckA && deckB) {
+        if (!mixerRef.current) mixerRef.current = new DualDeckAudioMixer();
+        const attached = mixerRef.current.attachDecks(
+          deckA,
+          deckB,
+          audioSettingsRef.current.eqBands,
+          isMutedRef.current ? 0 : volumeRef.current
+        );
+        if (attached) {
+          deckA.volume = 1;
+          deckB.volume = 1;
+          mixerRef.current.setDeckGain(activeIdx, 1, 0.04);
+          mixerRef.current.setDeckBassSweep(activeIdx, 20, 0.04);
+          mixerRef.current.setDeckGain(standbyIdx, 0, 0.04);
+          mixerRef.current.resume();
+        }
       }
-      // Smooth Crossfade fade-in when enabled
+
+      // Smooth Crossfade fade-in when Crossfade is enabled (and not AutoMix)
       const cf = audioSettingsRef.current.crossfadeSeconds;
-      if (cf > 0 && !isMutedRef.current) {
+      if (!audioSettingsRef.current.autoMix && cf > 0 && !isMutedRef.current) {
         const targetVol = volumeRef.current;
-        audio.volume = Math.max(0.05, targetVol * 0.2);
-        eqChainRef.current?.setFadeGain(0.2, 0.05);
-        window.setTimeout(() => {
-          audio.volume = isMutedRef.current ? 0 : volumeRef.current;
-          eqChainRef.current?.setFadeGain(1, Math.min(1.5, cf * 0.4));
-        }, 120);
+        if (mixerRef.current?.isAttached()) {
+          mixerRef.current.setDeckGain(activeIdx, 0.15, 0.03);
+          window.setTimeout(() => {
+            mixerRef.current?.setDeckGain(activeIdx, 1, Math.min(1.4, cf * 0.4));
+          }, 100);
+        } else {
+          audio.volume = Math.max(0.05, targetVol * 0.2);
+          window.setTimeout(() => {
+            audio.volume = isMutedRef.current ? 0 : volumeRef.current;
+          }, 120);
+        }
       }
+
       audio.play().catch((err) => {
         setIsPlaying(false);
         setIsLoadingAudio(false);
@@ -1519,14 +1716,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [currentTrack, telegramConfig.token, showToast]);
 
-  // Sync volume
+  // Sync volume (controls Web Audio masterGain when attached, or HTMLAudioElement volume directly)
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = isMuted ? 0 : volume;
+    const eff = isMuted ? 0 : volume;
+    if (mixerRef.current?.isAttached()) {
+      mixerRef.current.setMasterVolume(eff);
+    } else if (audioRef.current) {
+      audioRef.current.volume = eff;
     }
   }, [volume, isMuted]);
 
   const playTrack = useCallback((track: Track, contextQueue?: Track[]) => {
+    unlockDualDecksForIOS();
     if (currentTrack?.id === track.id && audioRef.current) {
       if (audioRef.current.paused) {
         audioRef.current.play().catch(() => {});
@@ -1549,10 +1750,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       setQueue([track]);
       setQueueIndex(0);
     }
-  }, [currentTrack]);
+  }, [currentTrack, unlockDualDecksForIOS]);
 
   const playQueue = useCallback((tracks: Track[], startIndex = 0, startShuffled = false) => {
     if (tracks.length === 0) return;
+    unlockDualDecksForIOS();
     let nextQ = [...tracks];
     let idx = Math.max(0, Math.min(startIndex, tracks.length - 1));
     if (startShuffled) {
@@ -1566,9 +1768,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     lastTrackIdRef.current = null;
     setQueue(nextQ);
     setQueueIndex(idx);
-  }, []);
+  }, [unlockDualDecksForIOS]);
 
   const togglePlay = useCallback(() => {
+    unlockDualDecksForIOS();
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
@@ -1590,7 +1793,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     } else {
       audio.pause();
     }
-  }, [currentTrack, telegramConfig.token, showToast]);
+  }, [currentTrack, telegramConfig.token, showToast, unlockDualDecksForIOS]);
 
   const nextTrack = useCallback(() => {
     if (queue.length === 0) return;
@@ -1629,12 +1832,25 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [queueIndex, queue.length, repeat]);
 
-  const seekTo = useCallback((time: number) => {
-    if (audioRef.current && Number.isFinite(time)) {
-      audioRef.current.currentTime = Math.max(0, Math.min(time, audioRef.current.duration || duration || 0));
-      setCurrentTime(audioRef.current.currentTime);
-    }
-  }, [duration]);
+  const seekTo = useCallback(
+    (time: number) => {
+      const audio = audioRef.current;
+      if (audio && Number.isFinite(time)) {
+        cancelActiveMix();
+        crossfadeTriggeredRef.current = false;
+        const maxDur =
+          Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration || 0;
+        const clamped = Math.max(0, Math.min(time, maxDur));
+        try {
+          audio.currentTime = clamped;
+        } catch {
+          // ignore if media not yet seekable
+        }
+        setCurrentTime(clamped);
+      }
+    },
+    [duration, cancelActiveMix]
+  );
 
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
