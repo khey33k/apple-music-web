@@ -1,0 +1,1277 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { Album, ArtistSummary, MediaServerConfig, NavSection, Playlist, RepeatMode, TelegramBotConfig, Track } from '../types/music';
+import { deleteLocalTrack, enrichLocalTracksMetadata, importLocalFiles, loadLocalTracks } from '../services/localLibraryDb';
+import { isGenericAlbum, isGenericArtist } from '../services/itunesApi';
+import {
+  fetchServerOverview,
+  loadMediaServerConfig,
+  saveMediaServerConfig,
+  testAndConnectMediaServer,
+  type ServerPlaylistSummary,
+} from '../services/mediaServerApi';
+import {
+  enrichTelegramTracksMetadata,
+  loadTelegramConfig,
+  loadTelegramTracks,
+  resolveTelegramAudioUrl,
+  saveTelegramConfig,
+  saveTelegramTracks,
+  scanTelegramChannelHistory,
+  syncTelegramBotAudio,
+  verifyTelegramBot,
+} from '../services/telegramBridge';
+import { PLAYLIST_GRADIENTS } from '../utils/format';
+
+const FAVORITES_KEY = 'am_favorites_v1';
+const SAVED_TRACKS_KEY = 'am_saved_tracks_v1';
+const PLAYLISTS_KEY = 'am_playlists_v1';
+const RECENT_KEY = 'am_recent_played_v1';
+const THEME_KEY = 'am_theme_v1';
+
+interface NavigationState {
+  section: NavSection;
+  playlistId?: string;
+  albumId?: string;
+  albumPreview?: Album;
+  artistName?: string;
+}
+
+interface MusicContextValue {
+  // Theme
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+
+  // Navigation
+  nav: NavigationState;
+  navigate: (next: NavigationState) => void;
+  goBack: () => void;
+  canGoBack: boolean;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  mobileMenuOpen: boolean;
+  setMobileMenuOpen: (open: boolean) => void;
+
+  // Audio Player State
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  isLoadingAudio: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  isMuted: boolean;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  queue: Track[];
+  queueIndex: number;
+  history: Track[];
+  queueOpen: boolean;
+  setQueueOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  nowPlayingOpen: boolean;
+  setNowPlayingOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  lyricsOpen: boolean;
+  setLyricsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+
+  // Player Actions
+  playTrack: (track: Track, contextQueue?: Track[]) => void;
+  playQueue: (tracks: Track[], startIndex?: number, startShuffled?: boolean) => void;
+  togglePlay: () => void;
+  nextTrack: () => void;
+  prevTrack: () => void;
+  seekTo: (time: number) => void;
+  setVolume: (vol: number) => void;
+  toggleMute: () => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  addToQueueNext: (track: Track) => void;
+  addToQueueEnd: (track: Track) => void;
+  removeFromQueue: (index: number) => void;
+  clearUpcomingQueue: () => void;
+
+  // Library State & Actions
+  localTracks: Track[];
+  telegramTracks: Track[];
+  savedTracks: Track[];
+  allLibraryTracks: Track[];
+  recentlyPlayed: Track[];
+  favoriteIds: Set<string>;
+  playlists: Playlist[];
+  isImportingLocal: boolean;
+  isEnrichingMetadata: boolean;
+  enrichProgress: { current: number; total: number; matched: number } | null;
+  toastMessage: string | null;
+  showToast: (msg: string) => void;
+
+  toggleFavorite: (track: Track) => void;
+  saveTrackToLibrary: (track: Track) => void;
+  isTrackInLibrary: (trackId: string) => boolean;
+  handleImportFiles: (files: FileList | File[]) => Promise<void>;
+  removeLocalTrack: (trackId: string) => Promise<void>;
+  removeTelegramTrack: (trackId: string) => void;
+  enrichLibraryMetadata: (forceAll?: boolean) => Promise<number>;
+  exportLibraryBackup: (includeToken?: boolean) => void;
+  importLibraryBackup: (file: File) => Promise<{ ok: boolean; message: string }>;
+
+  // Playlists
+  createPlaylist: (name: string, description?: string, initialTrack?: Track) => Playlist;
+  deletePlaylist: (playlistId: string) => void;
+  addTrackToPlaylist: (playlistId: string, track: Track) => void;
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  getTrackById: (id: string) => Track | undefined;
+
+  // Telegram Bridge
+  telegramConfig: TelegramBotConfig;
+  updateTelegramConfig: (partial: Partial<TelegramBotConfig>) => void;
+  connectAndSyncTelegram: (token: string, autoEnrichArtwork: boolean) => Promise<{ ok: boolean; message: string }>;
+  scanTelegramChannel: (channelRef: string, fromId: number, toId: number) => Promise<{ ok: boolean; message: string }>;
+  isSyncingTelegram: boolean;
+  isScanningChannel: boolean;
+
+  // Self-Hosted Media Server (Navidrome / Subsonic / Jellyfin)
+  mediaServerConfig: MediaServerConfig;
+  serverAlbums: Album[];
+  serverSongs: Track[];
+  serverArtists: ArtistSummary[];
+  serverPlaylists: ServerPlaylistSummary[];
+  isConnectingServer: boolean;
+  isLoadingServer: boolean;
+  connectMediaServer: (config: MediaServerConfig) => Promise<{ ok: boolean; message: string }>;
+  disconnectMediaServer: () => void;
+  refreshMediaServer: () => Promise<void>;
+}
+
+const MusicContext = createContext<MusicContextValue | null>(null);
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function MusicProvider({ children }: { children: React.ReactNode }) {
+  // Theme
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  // Navigation
+  const [navStack, setNavStack] = useState<NavigationState[]>([{ section: 'home' }]);
+  const nav = navStack[navStack.length - 1];
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const navigate = useCallback((next: NavigationState) => {
+    setNavStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (
+        top.section === next.section &&
+        top.playlistId === next.playlistId &&
+        top.albumId === next.albumId &&
+        top.artistName === next.artistName
+      ) {
+        return prev;
+      }
+      return [...prev.slice(-19), next];
+    });
+    setMobileMenuOpen(false);
+  }, []);
+
+  const goBack = useCallback(() => {
+    setNavStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
+  }, []);
+
+  // Toast
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2800);
+  }, []);
+
+  // Library Data
+  const [localTracks, setLocalTracks] = useState<Track[]>([]);
+  const [telegramTracks, setTelegramTracks] = useState<Track[]>(() => loadTelegramTracks());
+  const [savedTracks, setSavedTracks] = useState<Track[]>(() => loadJson<Track[]>(SAVED_TRACKS_KEY, []));
+  const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>(() => loadJson<Track[]>(RECENT_KEY, []));
+  const [favoriteIdsArr, setFavoriteIdsArr] = useState<string[]>(() => loadJson<string[]>(FAVORITES_KEY, []));
+  const [playlists, setPlaylists] = useState<Playlist[]>(() =>
+    loadJson<Playlist[]>(PLAYLISTS_KEY, [
+      {
+        id: 'pl-chill-vibes',
+        name: 'Mes Essentiels',
+        description: 'Vos morceaux favoris réunis au même endroit.',
+        trackIds: [],
+        createdAt: Date.now() - 86400000,
+        gradient: PLAYLIST_GRADIENTS[0],
+      },
+    ])
+  );
+  const [isImportingLocal, setIsImportingLocal] = useState(false);
+  const [isEnrichingMetadata, setIsEnrichingMetadata] = useState(false);
+  const [enrichProgress, setEnrichProgress] = useState<{
+    current: number;
+    total: number;
+    matched: number;
+  } | null>(null);
+  const autoEnrichedOnceRef = useRef(false);
+
+  // Telegram Bot State
+  const [telegramConfig, setTelegramConfig] = useState<TelegramBotConfig>(() => loadTelegramConfig());
+  const [isSyncingTelegram, setIsSyncingTelegram] = useState(false);
+  const [isScanningChannel, setIsScanningChannel] = useState(false);
+
+  // Self-Hosted Media Server State (Navidrome / Subsonic / Jellyfin)
+  const [mediaServerConfig, setMediaServerConfig] = useState<MediaServerConfig>(() =>
+    loadMediaServerConfig()
+  );
+  const [serverAlbums, setServerAlbums] = useState<Album[]>([]);
+  const [serverSongs, setServerSongs] = useState<Track[]>([]);
+  const [serverArtists, setServerArtists] = useState<ArtistSummary[]>([]);
+  const [serverPlaylists, setServerPlaylists] = useState<ServerPlaylistSummary[]>([]);
+  const [isConnectingServer, setIsConnectingServer] = useState(false);
+  const [isLoadingServer, setIsLoadingServer] = useState(false);
+
+  const loadServerData = useCallback(async (cfg: MediaServerConfig) => {
+    if (!cfg.connected) {
+      setServerAlbums([]);
+      setServerSongs([]);
+      setServerArtists([]);
+      setServerPlaylists([]);
+      return;
+    }
+    setIsLoadingServer(true);
+    try {
+      const overview = await fetchServerOverview(cfg);
+      setServerAlbums(overview.albums);
+      setServerSongs(overview.songs);
+      setServerArtists(overview.artists);
+      setServerPlaylists(overview.playlists);
+    } catch {
+      // Keep UI responsive if self-hosted server is temporarily offline
+    } finally {
+      setIsLoadingServer(false);
+    }
+  }, []);
+
+  // Load local tracks from IndexedDB & connected media server on mount
+  useEffect(() => {
+    loadLocalTracks().then(setLocalTracks);
+    if (mediaServerConfig.connected) {
+      loadServerData(mediaServerConfig);
+    }
+  }, []);
+
+  const connectMediaServer = useCallback(
+    async (input: MediaServerConfig) => {
+      setIsConnectingServer(true);
+      try {
+        const connectedCfg = await testAndConnectMediaServer(input);
+        setMediaServerConfig(connectedCfg);
+        await loadServerData(connectedCfg);
+        const msg = `Connecté à ${connectedCfg.serverName || 'votre serveur'} (${connectedCfg.url})`;
+        showToast(msg);
+        return { ok: true, message: msg };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Impossible de se connecter au serveur musical.';
+        return { ok: false, message: msg };
+      } finally {
+        setIsConnectingServer(false);
+      }
+    },
+    [loadServerData, showToast]
+  );
+
+  const disconnectMediaServer = useCallback(() => {
+    const next: MediaServerConfig = {
+      ...mediaServerConfig,
+      connected: false,
+      jellyfinToken: undefined,
+    };
+    saveMediaServerConfig(next);
+    setMediaServerConfig(next);
+    setServerAlbums([]);
+    setServerSongs([]);
+    setServerArtists([]);
+    setServerPlaylists([]);
+    showToast('Serveur musical déconnecté');
+  }, [mediaServerConfig, showToast]);
+
+  const refreshMediaServer = useCallback(async () => {
+    await loadServerData(mediaServerConfig);
+    showToast('Bibliothèque du serveur actualisée');
+  }, [loadServerData, mediaServerConfig, showToast]);
+
+  // Persist states
+  useEffect(() => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteIdsArr));
+  }, [favoriteIdsArr]);
+
+  useEffect(() => {
+    localStorage.setItem(SAVED_TRACKS_KEY, JSON.stringify(savedTracks));
+  }, [savedTracks]);
+
+  useEffect(() => {
+    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(playlists));
+  }, [playlists]);
+
+  useEffect(() => {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentlyPlayed.slice(0, 30)));
+  }, [recentlyPlayed]);
+
+  const favoriteIds = useMemo(() => new Set(favoriteIdsArr), [favoriteIdsArr]);
+
+  const allLibraryTracks = useMemo(() => {
+    const map = new Map<string, Track>();
+    for (const t of [...localTracks, ...telegramTracks, ...serverSongs, ...savedTracks]) {
+      if (!map.has(t.id)) map.set(t.id, t);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  }, [localTracks, telegramTracks, serverSongs, savedTracks]);
+
+  const trackIndexMap = useMemo(() => {
+    const map = new Map<string, Track>();
+    for (const t of [...allLibraryTracks, ...recentlyPlayed]) {
+      if (!map.has(t.id)) map.set(t.id, t);
+    }
+    return map;
+  }, [allLibraryTracks, recentlyPlayed]);
+
+  const getTrackById = useCallback((id: string) => trackIndexMap.get(id), [trackIndexMap]);
+
+  const ensureTrackSaved = useCallback((track: Track) => {
+    if (track.source === 'itunes' || track.source === 'subsonic' || track.source === 'jellyfin') {
+      setSavedTracks((prev) => {
+        if (prev.some((t) => t.id === track.id)) return prev;
+        return [{ ...track, addedAt: Date.now() }, ...prev];
+      });
+    }
+  }, []);
+
+  const saveTrackToLibrary = useCallback(
+    (track: Track) => {
+      ensureTrackSaved(track);
+      showToast(`« ${track.title} » ajouté à la bibliothèque`);
+    },
+    [ensureTrackSaved, showToast]
+  );
+
+  const isTrackInLibrary = useCallback(
+    (trackId: string) => allLibraryTracks.some((t) => t.id === trackId),
+    [allLibraryTracks]
+  );
+
+  const toggleFavorite = useCallback(
+    (track: Track) => {
+      const exists = favoriteIds.has(track.id);
+      if (exists) {
+        setFavoriteIdsArr((prev) => prev.filter((id) => id !== track.id));
+        showToast('Retiré des favoris');
+      } else {
+        ensureTrackSaved(track);
+        setFavoriteIdsArr((prev) => [track.id, ...prev]);
+        showToast('Ajouté aux favoris');
+      }
+    },
+    [favoriteIds, ensureTrackSaved, showToast]
+  );
+
+  const handleImportFiles = useCallback(
+    async (files: FileList | File[]) => {
+      setIsImportingLocal(true);
+      try {
+        const added = await importLocalFiles(files);
+        if (added.length > 0) {
+          setLocalTracks((prev) => [...added, ...prev]);
+          showToast(
+            added.length === 1
+              ? `« ${added[0].title} » importé dans votre bibliothèque`
+              : `${added.length} morceaux importés dans votre bibliothèque`
+          );
+        } else {
+          showToast('Aucun fichier audio pris en charge détecté');
+        }
+      } catch {
+        showToast("Erreur lors de l'import des fichiers audio");
+      } finally {
+        setIsImportingLocal(false);
+      }
+    },
+    [showToast]
+  );
+
+  const removeLocalTrack = useCallback(
+    async (trackId: string) => {
+      await deleteLocalTrack(trackId);
+      setLocalTracks((prev) => prev.filter((t) => t.id !== trackId));
+      showToast('Morceau local supprimé');
+    },
+    [showToast]
+  );
+
+  const removeTelegramTrack = useCallback(
+    (trackId: string) => {
+      setTelegramTracks((prev) => {
+        const next = prev.filter((t) => t.id !== trackId);
+        saveTelegramTracks(next);
+        return next;
+      });
+      showToast('Morceau Telegram retiré de la liste');
+    },
+    [showToast]
+  );
+
+  const enrichLibraryMetadata = useCallback(
+    async (forceAll = false): Promise<number> => {
+      if (isEnrichingMetadata) return 0;
+      const tgTargets = telegramTracks.filter(
+        (t) => forceAll || isGenericAlbum(t.album) || isGenericArtist(t.artist)
+      );
+      const localTargets = localTracks.filter(
+        (t) => forceAll || isGenericAlbum(t.album) || isGenericArtist(t.artist)
+      );
+      const total = tgTargets.length + localTargets.length;
+      if (total === 0) {
+        showToast('Tous vos morceaux sont déjà classés avec leurs vrais albums et artistes !');
+        return 0;
+      }
+
+      setIsEnrichingMetadata(true);
+      setEnrichProgress({ current: 0, total, matched: 0 });
+      let totalUpdated = 0;
+
+      try {
+        if (tgTargets.length > 0) {
+          const tgRes = await enrichTelegramTracksMetadata(
+            telegramTracks,
+            forceAll,
+            (cur, _t, matched) => {
+              setEnrichProgress({ current: cur, total, matched });
+            },
+            (liveSnapshot) => {
+              setTelegramTracks(liveSnapshot);
+            }
+          );
+          setTelegramTracks(tgRes.tracks);
+          totalUpdated += tgRes.updatedCount;
+        }
+
+        if (localTargets.length > 0) {
+          const offset = tgTargets.length;
+          const prevMatched = totalUpdated;
+          const locRes = await enrichLocalTracksMetadata(
+            localTracks,
+            forceAll,
+            (cur, _t, matched) => {
+              setEnrichProgress({
+                current: offset + cur,
+                total,
+                matched: prevMatched + matched,
+              });
+            },
+            (liveSnapshot) => {
+              setLocalTracks(liveSnapshot);
+            }
+          );
+          setLocalTracks(locRes.tracks);
+          totalUpdated += locRes.updatedCount;
+        }
+
+        showToast(
+          totalUpdated > 0
+            ? `${totalUpdated} morceau${totalUpdated > 1 ? 'x' : ''} classé${totalUpdated > 1 ? 's' : ''} avec les vrais albums et artistes !`
+            : 'Aucune nouvelle correspondance trouvée pour les titres restants.'
+        );
+        return totalUpdated;
+      } catch {
+        showToast('Erreur lors du classement automatique des métadonnées');
+        return totalUpdated;
+      } finally {
+        setIsEnrichingMetadata(false);
+        setEnrichProgress(null);
+      }
+    },
+    [isEnrichingMetadata, telegramTracks, localTracks, showToast]
+  );
+
+  // Auto-classify any unclassified Telegram/local tracks once on startup
+  useEffect(() => {
+    if (autoEnrichedOnceRef.current) return;
+    const hasUnclassified = [...telegramTracks, ...localTracks].some(
+      (t) => isGenericAlbum(t.album) || isGenericArtist(t.artist)
+    );
+    if (hasUnclassified) {
+      autoEnrichedOnceRef.current = true;
+      enrichLibraryMetadata(false);
+    }
+  }, [telegramTracks, localTracks, enrichLibraryMetadata]);
+
+  const exportLibraryBackup = useCallback(
+    (includeToken = false) => {
+      const payload = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        telegramTracks,
+        savedTracks,
+        playlists,
+        favoriteIds: favoriteIdsArr,
+        telegramConfig: {
+          ...telegramConfig,
+          token: includeToken ? telegramConfig.token : '',
+        },
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `musique-bibliotheque-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(
+        `Sauvegarde exportée (${telegramTracks.length + savedTracks.length} morceaux, ${playlists.length} playlists)`
+      );
+    },
+    [telegramTracks, savedTracks, playlists, favoriteIdsArr, telegramConfig, showToast]
+  );
+
+  const importLibraryBackup = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text) as {
+          telegramTracks?: Track[];
+          savedTracks?: Track[];
+          playlists?: Playlist[];
+          favoriteIds?: string[];
+          telegramConfig?: Partial<TelegramBotConfig>;
+        };
+
+        let addedTg = 0;
+        if (Array.isArray(data.telegramTracks)) {
+          setTelegramTracks((prev) => {
+            const map = new Map(prev.map((t) => [t.id, t]));
+            for (const t of data.telegramTracks!) {
+              if (!map.has(t.id)) addedTg++;
+              map.set(t.id, t);
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
+            );
+            saveTelegramTracks(merged);
+            return merged;
+          });
+        }
+
+        if (Array.isArray(data.savedTracks)) {
+          setSavedTracks((prev) => {
+            const map = new Map(prev.map((t) => [t.id, t]));
+            for (const t of data.savedTracks!) map.set(t.id, t);
+            return Array.from(map.values());
+          });
+        }
+
+        if (Array.isArray(data.playlists)) {
+          setPlaylists((prev) => {
+            const map = new Map(prev.map((p) => [p.id, p]));
+            for (const p of data.playlists!) map.set(p.id, p);
+            return Array.from(map.values());
+          });
+        }
+
+        if (Array.isArray(data.favoriteIds)) {
+          setFavoriteIdsArr((prev) => Array.from(new Set([...data.favoriteIds!, ...prev])));
+        }
+
+        if (data.telegramConfig) {
+          setTelegramConfig((prev) => {
+            const next: TelegramBotConfig = {
+              ...prev,
+              ...data.telegramConfig,
+              token: data.telegramConfig?.token || prev.token,
+            };
+            saveTelegramConfig(next);
+            return next;
+          });
+        }
+
+        const msg = `Sauvegarde importée (${data.telegramTracks?.length || 0} morceaux Telegram, ${addedTg} ajoutés, ${data.playlists?.length || 0} playlists) !`;
+        showToast(msg);
+        return { ok: true, message: msg };
+      } catch {
+        const msg = 'Fichier de sauvegarde JSON invalide.';
+        showToast(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [showToast]
+  );
+
+  // Playlists CRUD
+  const createPlaylist = useCallback(
+    (name: string, description = '', initialTrack?: Track): Playlist => {
+      if (initialTrack) ensureTrackSaved(initialTrack);
+      const pl: Playlist = {
+        id: `pl-${Date.now()}`,
+        name: name.trim() || 'Nouvelle playlist',
+        description: description.trim(),
+        trackIds: initialTrack ? [initialTrack.id] : [],
+        createdAt: Date.now(),
+        gradient: PLAYLIST_GRADIENTS[playlists.length % PLAYLIST_GRADIENTS.length],
+        coverUrl: initialTrack?.artworkUrl,
+      };
+      setPlaylists((prev) => [pl, ...prev]);
+      showToast(`Playlist « ${pl.name} » créée`);
+      return pl;
+    },
+    [ensureTrackSaved, playlists.length, showToast]
+  );
+
+  const deletePlaylist = useCallback(
+    (playlistId: string) => {
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      if (nav.section === 'playlist' && nav.playlistId === playlistId) {
+        navigate({ section: 'home' });
+      }
+      showToast('Playlist supprimée');
+    },
+    [nav, navigate, showToast]
+  );
+
+  const addTrackToPlaylist = useCallback(
+    (playlistId: string, track: Track) => {
+      ensureTrackSaved(track);
+      setPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (pl.trackIds.includes(track.id)) return pl;
+          return {
+            ...pl,
+            trackIds: [...pl.trackIds, track.id],
+            coverUrl: pl.coverUrl || track.artworkUrl,
+          };
+        })
+      );
+      const target = playlists.find((p) => p.id === playlistId);
+      showToast(`Ajouté à « ${target?.name || 'la playlist'} »`);
+    },
+    [ensureTrackSaved, playlists, showToast]
+  );
+
+  const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId ? { ...pl, trackIds: pl.trackIds.filter((id) => id !== trackId) } : pl
+      )
+    );
+  }, []);
+
+  // Telegram Sync
+  const updateTelegramConfig = useCallback((partial: Partial<TelegramBotConfig>) => {
+    setTelegramConfig((prev) => {
+      const next = { ...prev, ...partial };
+      saveTelegramConfig(next);
+      return next;
+    });
+  }, []);
+
+  const connectAndSyncTelegram = useCallback(
+    async (token: string, autoEnrichArtwork: boolean) => {
+      setIsSyncingTelegram(true);
+      try {
+        const verification = await verifyTelegramBot(token);
+        if (!verification.ok) {
+          return { ok: false, message: verification.error || 'Token invalide.' };
+        }
+        const baseConfig: TelegramBotConfig = {
+          ...telegramConfig,
+          token: token.trim(),
+          botUsername: verification.username,
+          botName: verification.firstName,
+          autoEnrichArtwork,
+          lastSyncedAt: Date.now(),
+        };
+
+        const syncRes = await syncTelegramBotAudio(baseConfig, telegramTracks);
+        const updatedConfig: TelegramBotConfig = {
+          ...baseConfig,
+          userChatId: syncRes.userChatId,
+          userChatLabel: syncRes.userChatLabel,
+          lastUpdateId: syncRes.lastUpdateId,
+          detectedChannels: syncRes.detectedChannels,
+        };
+        saveTelegramConfig(updatedConfig);
+        setTelegramConfig(updatedConfig);
+        setTelegramTracks(syncRes.tracks);
+
+        // Automatically classify newly imported tracks with real albums & HD covers in background
+        if (syncRes.addedCount > 0 && autoEnrichArtwork) {
+          setIsEnrichingMetadata(true);
+          setEnrichProgress({ current: 0, total: syncRes.addedCount, matched: 0 });
+          enrichTelegramTracksMetadata(
+            syncRes.tracks,
+            false,
+            (cur, tot, matched) => setEnrichProgress({ current: cur, total: tot, matched }),
+            (liveSnapshot) => setTelegramTracks(liveSnapshot)
+          )
+            .then((res) => setTelegramTracks(res.tracks))
+            .finally(() => {
+              setIsEnrichingMetadata(false);
+              setEnrichProgress(null);
+            });
+        }
+
+        const parts: string[] = [`Connecté à @${verification.username}`];
+        if (syncRes.addedCount > 0) {
+          parts.push(
+            `${syncRes.addedCount} nouveau${syncRes.addedCount > 1 ? 'x' : ''} morceau${syncRes.addedCount > 1 ? 'x' : ''} importé${syncRes.addedCount > 1 ? 's' : ''}`
+          );
+        } else {
+          parts.push(
+            `${syncRes.updatesCount} événement${syncRes.updatesCount > 1 ? 's' : ''} récent${syncRes.updatesCount > 1 ? 's' : ''} lu${syncRes.updatesCount > 1 ? 's' : ''} (${syncRes.tracks.length} morceau${syncRes.tracks.length > 1 ? 'x' : ''} au total)`
+          );
+        }
+        if (syncRes.skippedTooLarge > 0) {
+          parts.push(`${syncRes.skippedTooLarge} fichier(s) > 20 Mo ignoré(s)`);
+        }
+        const msg = parts.join(' — ');
+        showToast(msg);
+        return { ok: true, message: msg };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur de connexion au bot Telegram';
+        return { ok: false, message: msg };
+      } finally {
+        setIsSyncingTelegram(false);
+      }
+    },
+    [telegramConfig, telegramTracks, showToast]
+  );
+
+  const scanTelegramChannel = useCallback(
+    async (channelRef: string, fromId: number, toId: number) => {
+      if (!telegramConfig.token) {
+        return { ok: false, message: 'Connectez d’abord le token de votre bot Telegram.' };
+      }
+      setIsScanningChannel(true);
+      try {
+        const result = await scanTelegramChannelHistory(
+          telegramConfig,
+          channelRef,
+          fromId,
+          toId,
+          telegramTracks
+        );
+        setTelegramTracks(result.tracks);
+        if (result.addedCount > 0 && telegramConfig.autoEnrichArtwork) {
+          setIsEnrichingMetadata(true);
+          setEnrichProgress({ current: 0, total: result.addedCount, matched: 0 });
+          enrichTelegramTracksMetadata(
+            result.tracks,
+            false,
+            (cur, tot, matched) => setEnrichProgress({ current: cur, total: tot, matched }),
+            (liveSnapshot) => setTelegramTracks(liveSnapshot)
+          )
+            .then((res) => setTelegramTracks(res.tracks))
+            .finally(() => {
+              setIsEnrichingMetadata(false);
+              setEnrichProgress(null);
+            });
+        }
+        const msg =
+          result.addedCount > 0
+            ? `Canal « ${result.chatTitle} » : ${result.addedCount} morceau${result.addedCount > 1 ? 'x' : ''} importé${result.addedCount > 1 ? 's' : ''} (${result.scannedCount} messages analysés)${
+                result.skippedTooLarge > 0 ? ` • ${result.skippedTooLarge} > 20 Mo ignoré(s)` : ''
+              }.`
+            : `Canal « ${result.chatTitle} » : ${result.scannedCount} messages analysés (#${fromId} à #${toId}), aucun nouveau fichier audio trouvé${
+                result.skippedTooLarge > 0 ? ` (${result.skippedTooLarge} fichier(s) > 20 Mo ignoré(s))` : ''
+              }.`;
+        showToast(msg);
+        return { ok: true, message: msg };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur lors du scan du canal';
+        return { ok: false, message: msg };
+      } finally {
+        setIsScanningChannel(false);
+      }
+    },
+    [telegramConfig, telegramTracks, showToast]
+  );
+
+  // ========================
+  // AUDIO PLAYER ENGINE
+  // ========================
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState<number>(-1);
+  const [history, setHistory] = useState<Track[]>([]);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolumeState] = useState<number>(0.85);
+  const [isMuted, setIsMuted] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('off');
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+
+  const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+
+  // Keep refs for event listeners
+  const repeatRef = useRef(repeat);
+  repeatRef.current = repeat;
+  const shuffleRef = useRef(shuffle);
+  shuffleRef.current = shuffle;
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const queueIndexRef = useRef(queueIndex);
+  queueIndexRef.current = queueIndex;
+
+  // Initialize single Audio element once
+  useEffect(() => {
+    const audio = new Audio();
+    audio.preload = 'auto';
+    audio.volume = volume;
+    audioRef.current = audio;
+
+    const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
+    const onLoadedMetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+      setIsLoadingAudio(false);
+    };
+    const onWaiting = () => setIsLoadingAudio(true);
+    const onCanPlay = () => setIsLoadingAudio(false);
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => {
+      const q = queueRef.current;
+      const idx = queueIndexRef.current;
+      if (repeatRef.current === 'one') {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+        return;
+      }
+      if (q.length === 0) return;
+      if (shuffleRef.current && q.length > 1) {
+        let nextIdx = idx;
+        while (nextIdx === idx) {
+          nextIdx = Math.floor(Math.random() * q.length);
+        }
+        setQueueIndex(nextIdx);
+        return;
+      }
+      if (idx + 1 < q.length) {
+        setQueueIndex(idx + 1);
+      } else if (repeatRef.current === 'all') {
+        setQueueIndex(0);
+      } else {
+        setIsPlaying(false);
+      }
+    };
+    const onError = () => {
+      setIsLoadingAudio(false);
+      setIsPlaying(false);
+    };
+
+    audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('loadedmetadata', onLoadedMetadata);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('canplay', onCanPlay);
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('pause', onPause);
+    audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
+
+    return () => {
+      audio.pause();
+      audio.src = '';
+      audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('canplay', onCanPlay);
+      audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
+    };
+  }, []);
+
+  // Load & auto-play when currentTrack changes
+  const lastTrackIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (lastTrackIdRef.current === currentTrack.id && audio.src) return;
+
+    lastTrackIdRef.current = currentTrack.id;
+    setCurrentTime(0);
+    setDuration(currentTrack.duration || 0);
+    setIsLoadingAudio(true);
+
+    let cancelled = false;
+    const startPlayback = async () => {
+      let src = currentTrack.audioUrl;
+      // On Lovable / static deployments, Telegram file_path links expire after ~1h; refresh seamlessly
+      if (
+        currentTrack.source === 'telegram' &&
+        currentTrack.telegramFileId &&
+        telegramConfig.token
+      ) {
+        try {
+          src = await resolveTelegramAudioUrl(telegramConfig.token, currentTrack.telegramFileId);
+        } catch {
+          // Keep existing src as fallback
+        }
+      }
+      if (cancelled || !audioRef.current) return;
+      audioRef.current.src = src;
+      audioRef.current.play().catch(() => {
+        setIsPlaying(false);
+        setIsLoadingAudio(false);
+      });
+    };
+    startPlayback();
+
+    // Record in history & recently played
+    setHistory((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 40));
+    setRecentlyPlayed((prev) => [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 30));
+
+    // Update browser/OS Media Session (macOS Now Playing widget!)
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artwork: currentTrack.artworkUrl ? [{ src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack, telegramConfig.token]);
+
+  // Sync volume
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = isMuted ? 0 : volume;
+    }
+  }, [volume, isMuted]);
+
+  const playTrack = useCallback((track: Track, contextQueue?: Track[]) => {
+    if (currentTrack?.id === track.id && audioRef.current) {
+      if (audioRef.current.paused) {
+        audioRef.current.play().catch(() => {});
+      } else {
+        audioRef.current.pause();
+      }
+      return;
+    }
+
+    if (contextQueue && contextQueue.length > 0) {
+      const idx = contextQueue.findIndex((t) => t.id === track.id);
+      if (idx >= 0) {
+        setQueue(contextQueue);
+        setQueueIndex(idx);
+      } else {
+        setQueue([track, ...contextQueue]);
+        setQueueIndex(0);
+      }
+    } else {
+      setQueue([track]);
+      setQueueIndex(0);
+    }
+  }, [currentTrack]);
+
+  const playQueue = useCallback((tracks: Track[], startIndex = 0, startShuffled = false) => {
+    if (tracks.length === 0) return;
+    let nextQ = [...tracks];
+    let idx = Math.max(0, Math.min(startIndex, tracks.length - 1));
+    if (startShuffled) {
+      setShuffle(true);
+      for (let i = nextQ.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [nextQ[i], nextQ[j]] = [nextQ[j], nextQ[i]];
+      }
+      idx = 0;
+    }
+    lastTrackIdRef.current = null;
+    setQueue(nextQ);
+    setQueueIndex(idx);
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [currentTrack]);
+
+  const nextTrack = useCallback(() => {
+    if (queue.length === 0) return;
+    if (shuffle && queue.length > 1) {
+      let nextIdx = queueIndex;
+      while (nextIdx === queueIndex) {
+        nextIdx = Math.floor(Math.random() * queue.length);
+      }
+      setQueueIndex(nextIdx);
+      return;
+    }
+    if (queueIndex + 1 < queue.length) {
+      setQueueIndex(queueIndex + 1);
+    } else if (repeat === 'all') {
+      setQueueIndex(0);
+    } else if (audioRef.current) {
+      audioRef.current.currentTime = 0;
+      audioRef.current.pause();
+    }
+  }, [queue.length, queueIndex, shuffle, repeat]);
+
+  const prevTrack = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    // Apple Music behavior: if >3s in, restart current song
+    if (audio.currentTime > 3) {
+      audio.currentTime = 0;
+      return;
+    }
+    if (queueIndex > 0) {
+      setQueueIndex(queueIndex - 1);
+    } else if (repeat === 'all' && queue.length > 0) {
+      setQueueIndex(queue.length - 1);
+    } else {
+      audio.currentTime = 0;
+    }
+  }, [queueIndex, queue.length, repeat]);
+
+  const seekTo = useCallback((time: number) => {
+    if (audioRef.current && Number.isFinite(time)) {
+      audioRef.current.currentTime = Math.max(0, Math.min(time, audioRef.current.duration || duration || 0));
+      setCurrentTime(audioRef.current.currentTime);
+    }
+  }, [duration]);
+
+  const setVolume = useCallback((vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setVolumeState(clamped);
+    if (clamped > 0) setIsMuted(false);
+  }, []);
+
+  const toggleMute = useCallback(() => setIsMuted((m) => !m), []);
+  const toggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const cycleRepeat = useCallback(
+    () => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off')),
+    []
+  );
+
+  const addToQueueNext = useCallback(
+    (track: Track) => {
+      setQueue((prev) => {
+        if (prev.length === 0) {
+          setQueueIndex(0);
+          return [track];
+        }
+        const copy = [...prev];
+        copy.splice(queueIndex + 1, 0, track);
+        return copy;
+      });
+      showToast(`« ${track.title} » sera lu ensuite`);
+    },
+    [queueIndex, showToast]
+  );
+
+  const addToQueueEnd = useCallback(
+    (track: Track) => {
+      setQueue((prev) => {
+        if (prev.length === 0) {
+          setQueueIndex(0);
+          return [track];
+        }
+        return [...prev, track];
+      });
+      showToast(`« ${track.title} » ajouté à la fin de la file`);
+    },
+    [showToast]
+  );
+
+  const removeFromQueue = useCallback((index: number) => {
+    setQueue((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      if (index < queueIndexRef.current) {
+        setQueueIndex((cur) => Math.max(0, cur - 1));
+      } else if (index === queueIndexRef.current && next.length === 0) {
+        setQueueIndex(-1);
+      }
+      return next;
+    });
+  }, []);
+
+  const clearUpcomingQueue = useCallback(() => {
+    setQueue((prev) => (queueIndex >= 0 ? prev.slice(0, queueIndex + 1) : []));
+    showToast("File d'attente effacée");
+  }, [queueIndex, showToast]);
+
+  // Wire up MediaSession & Keyboard Shortcuts
+  useEffect(() => {
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.setActionHandler('play', togglePlay);
+      navigator.mediaSession.setActionHandler('pause', togglePlay);
+      navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
+      navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
+    }
+  }, [togglePlay, prevTrack, nextTrack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        navigate({ section: 'search' });
+        setTimeout(() => {
+          document.getElementById('am-global-search-input')?.focus();
+        }, 40);
+        return;
+      }
+
+      if (e.key === 'Escape' && nowPlayingOpen) {
+        setNowPlayingOpen(false);
+        return;
+      }
+
+      if (isInput) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowRight' && e.metaKey) {
+        e.preventDefault();
+        nextTrack();
+      } else if (e.key === 'ArrowLeft' && e.metaKey) {
+        e.preventDefault();
+        prevTrack();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate, nowPlayingOpen, togglePlay, nextTrack, prevTrack]);
+
+  const value: MusicContextValue = {
+    theme,
+    toggleTheme,
+    nav,
+    navigate,
+    goBack,
+    canGoBack: navStack.length > 1,
+    searchQuery,
+    setSearchQuery,
+    mobileMenuOpen,
+    setMobileMenuOpen,
+    currentTrack,
+    isPlaying,
+    isLoadingAudio,
+    currentTime,
+    duration,
+    volume,
+    isMuted,
+    shuffle,
+    repeat,
+    queue,
+    queueIndex,
+    history,
+    queueOpen,
+    setQueueOpen,
+    nowPlayingOpen,
+    setNowPlayingOpen,
+    lyricsOpen,
+    setLyricsOpen,
+    playTrack,
+    playQueue,
+    togglePlay,
+    nextTrack,
+    prevTrack,
+    seekTo,
+    setVolume,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+    addToQueueNext,
+    addToQueueEnd,
+    removeFromQueue,
+    clearUpcomingQueue,
+    localTracks,
+    telegramTracks,
+    savedTracks,
+    allLibraryTracks,
+    recentlyPlayed,
+    favoriteIds,
+    playlists,
+    isImportingLocal,
+    isEnrichingMetadata,
+    enrichProgress,
+    toastMessage,
+    showToast,
+    toggleFavorite,
+    saveTrackToLibrary,
+    isTrackInLibrary,
+    handleImportFiles,
+    removeLocalTrack,
+    removeTelegramTrack,
+    enrichLibraryMetadata,
+    exportLibraryBackup,
+    importLibraryBackup,
+    createPlaylist,
+    deletePlaylist,
+    addTrackToPlaylist,
+    removeTrackFromPlaylist,
+    getTrackById,
+    telegramConfig,
+    updateTelegramConfig,
+    connectAndSyncTelegram,
+    scanTelegramChannel,
+    isSyncingTelegram,
+    isScanningChannel,
+    mediaServerConfig,
+    serverAlbums,
+    serverSongs,
+    serverArtists,
+    serverPlaylists,
+    isConnectingServer,
+    isLoadingServer,
+    connectMediaServer,
+    disconnectMediaServer,
+    refreshMediaServer,
+  };
+
+  return <MusicContext.Provider value={value}>{children}</MusicContext.Provider>;
+}
+
+export function useMusic(): MusicContextValue {
+  const ctx = useContext(MusicContext);
+  if (!ctx) throw new Error('useMusic must be used inside MusicProvider');
+  return ctx;
+}
