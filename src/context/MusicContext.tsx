@@ -48,9 +48,11 @@ import {
   resolveTelegramDirectUrl,
   saveTelegramConfig,
   saveTelegramTracks,
+  scanBotPrivateChatMissingTracks,
   scanTelegramChannelHistory,
   syncTelegramBotAudio,
   verifyTelegramBot,
+  type BotScanProgress,
 } from '../services/telegramBridge';
 import { PLAYLIST_GRADIENTS } from '../utils/format';
 import { supabase } from '../services/supabaseClient';
@@ -223,6 +225,10 @@ interface MusicContextValue {
   telegramConfig: TelegramBotConfig;
   updateTelegramConfig: (partial: Partial<TelegramBotConfig>) => void;
   connectAndSyncTelegram: (token: string, autoEnrichArtwork: boolean) => Promise<{ ok: boolean; message: string }>;
+  scanBotMissingTracks: () => Promise<{ ok: boolean; message: string }>;
+  cancelBotScan: () => void;
+  isScanningBot: boolean;
+  botScanProgress: BotScanProgress | null;
   scanTelegramChannel: (channelRef: string, fromId: number, toId: number) => Promise<{ ok: boolean; message: string }>;
   isSyncingTelegram: boolean;
   isScanningChannel: boolean;
@@ -336,6 +342,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [telegramConfig, setTelegramConfig] = useState<TelegramBotConfig>(() => loadTelegramConfig());
   const [isSyncingTelegram, setIsSyncingTelegram] = useState(false);
   const [isScanningChannel, setIsScanningChannel] = useState(false);
+  const [isScanningBot, setIsScanningBot] = useState(false);
+  const [botScanProgress, setBotScanProgress] = useState<BotScanProgress | null>(null);
+  const botScanAbortRef = useRef<AbortController | null>(null);
 
   // Self-Hosted Media Server State (Navidrome / Subsonic / Jellyfin)
   const [mediaServerConfig, setMediaServerConfig] = useState<MediaServerConfig>(() =>
@@ -871,6 +880,94 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     },
     [telegramConfig, telegramTracks, showToast]
   );
+
+  const cancelBotScan = useCallback(() => {
+    botScanAbortRef.current?.abort();
+  }, []);
+
+  const scanBotMissingTracks = useCallback(async () => {
+    if (!telegramConfig.token) {
+      return { ok: false, message: 'Connectez d’abord le token de votre bot.' };
+    }
+    if (isScanningBot) {
+      return { ok: false, message: 'Un scan complet est déjà en cours.' };
+    }
+
+    const controller = new AbortController();
+    botScanAbortRef.current = controller;
+    setIsScanningBot(true);
+    setBotScanProgress(null);
+
+    try {
+      // Step 1: Sweep any unacknowledged recent updates first
+      let workingTracks = telegramTracksRef.current;
+      let workingConfig = telegramConfigRef.current;
+      let addedFromUpdates = 0;
+
+      try {
+        const quick = await syncTelegramBotAudio(workingConfig, workingTracks);
+        workingTracks = quick.tracks;
+        addedFromUpdates = quick.addedCount;
+        workingConfig = {
+          ...workingConfig,
+          userChatId: quick.userChatId || workingConfig.userChatId,
+          userChatLabel: quick.userChatLabel || workingConfig.userChatLabel,
+          lastUpdateId: quick.lastUpdateId || workingConfig.lastUpdateId,
+          detectedChannels: quick.detectedChannels,
+          lastSyncedAt: Date.now(),
+        };
+        saveTelegramConfig(workingConfig);
+        setTelegramConfig(workingConfig);
+        setTelegramTracks(workingTracks);
+      } catch {
+        // continue with existing userChatId if getUpdates fails transiently
+      }
+
+      // Step 2: Walk every message_id in the bot private chat and recover ALL missing tracks
+      const scanRes = await scanBotPrivateChatMissingTracks(workingConfig, workingTracks, {
+        signal: controller.signal,
+        onProgress: (p) => setBotScanProgress(p),
+        onBatchUpdate: (snapshot) => setTelegramTracks(snapshot),
+      });
+
+      setTelegramTracks(scanRes.tracks);
+      const totalAdded = addedFromUpdates + scanRes.addedCount;
+
+      if (totalAdded > 0 && workingConfig.autoEnrichArtwork) {
+        setIsEnrichingMetadata(true);
+        setEnrichProgress({ current: 0, total: totalAdded, matched: 0 });
+        enrichTelegramTracksMetadata(
+          scanRes.tracks,
+          false,
+          (cur, tot, matched) => setEnrichProgress({ current: cur, total: tot, matched }),
+          (liveSnapshot) => setTelegramTracks(liveSnapshot)
+        )
+          .then((res) => setTelegramTracks(res.tracks))
+          .finally(() => {
+            setIsEnrichingMetadata(false);
+            setEnrichProgress(null);
+          });
+      }
+
+      const statusPrefix = scanRes.aborted ? 'Scan mis en pause' : 'Scan complet terminé';
+      const msg =
+        totalAdded > 0
+          ? `${statusPrefix} : +${totalAdded} morceau${totalAdded > 1 ? 'x' : ''} manquant${totalAdded > 1 ? 's' : ''} récupéré${totalAdded > 1 ? 's' : ''} (${scanRes.scannedCount}/${scanRes.totalMessages} messages vérifiés, ${scanRes.alreadyInApp} déjà présents)${
+              scanRes.skippedTooLarge > 0 ? ` • ${scanRes.skippedTooLarge} > 20 Mo ignoré(s)` : ''
+            }.`
+          : `${statusPrefix} : ${scanRes.scannedCount}/${scanRes.totalMessages} messages vérifiés — tous vos morceaux (${scanRes.alreadyInApp}) sont déjà dans l’app !`;
+
+      showToast(msg);
+      return { ok: true, message: msg };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur lors du scan complet du bot.';
+      showToast(msg);
+      return { ok: false, message: msg };
+    } finally {
+      setIsScanningBot(false);
+      botScanAbortRef.current = null;
+    }
+  }, [telegramConfig.token, isScanningBot, showToast]);
 
   const scanTelegramChannel = useCallback(
     async (channelRef: string, fromId: number, toId: number) => {
@@ -2723,6 +2820,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     telegramConfig,
     updateTelegramConfig,
     connectAndSyncTelegram,
+    scanBotMissingTracks,
+    cancelBotScan,
+    isScanningBot,
+    botScanProgress,
     scanTelegramChannel,
     isSyncingTelegram,
     isScanningChannel,
