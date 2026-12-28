@@ -30,6 +30,7 @@ import { groupTracksIntoAlbums, groupTracksIntoArtists } from './LibraryViews';
 export function TelegramBridgeView() {
   const {
     telegramConfig,
+    updateTelegramConfig,
     telegramTracks,
     connectAndSyncTelegram,
     scanBotMissingTracks,
@@ -261,6 +262,27 @@ export function TelegramBridgeView() {
               type="checkbox"
               checked={autoArtwork}
               onChange={(e) => setAutoArtwork(e.target.checked)}
+              className="w-4 h-4 accent-[#FA233B]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between p-3.5 rounded-xl bg-[var(--am-bg)] border border-[var(--am-border)] cursor-pointer">
+            <div className="flex items-center gap-3">
+              <RefreshCw className="w-4 h-4 text-emerald-500 shrink-0" />
+              <div>
+                <p className="text-[13.5px] font-semibold">
+                  Mise à jour auto (chaque 100 nouveaux morceaux)
+                </p>
+                <p className="text-[12px] text-[var(--am-text-secondary)]">
+                  Surveille le bot automatiquement, classe les nouveautés et sauvegarde sur le cloud
+                  à chaque lot de 100 sons
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={telegramConfig.autoSyncEnabled !== false}
+              onChange={(e) => updateTelegramConfig({ autoSyncEnabled: e.target.checked })}
               className="w-4 h-4 accent-[#FA233B]"
             />
           </label>

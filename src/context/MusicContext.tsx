@@ -928,6 +928,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         signal: controller.signal,
         onProgress: (p) => setBotScanProgress(p),
         onBatchUpdate: (snapshot) => setTelegramTracks(snapshot),
+        milestoneEvery: 100,
+        onMilestone: (snapshot, addedSoFar) => {
+          setTelegramTracks(snapshot);
+          if (cloudUserIdRef.current) {
+            pushSharedTracks(cloudUserIdRef.current, snapshot).catch(() => {});
+          }
+          showToast(
+            `Palier auto : +${addedSoFar} morceaux récupérés et sauvegardés (${snapshot.length} au total)`
+          );
+        },
       });
 
       setTelegramTracks(scanRes.tracks);
@@ -968,6 +978,115 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       botScanAbortRef.current = null;
     }
   }, [telegramConfig.token, isScanningBot, showToast]);
+
+  // Continuous Automatic Bot Watcher (polls silently every 25s + checkpoints every 100 new tracks!)
+  const autoPollBusyRef = useRef(false);
+  const autoSyncFlagsRef = useRef({
+    syncing: false,
+    scanningBot: false,
+    scanningChannel: false,
+    enriching: false,
+  });
+  autoSyncFlagsRef.current = {
+    syncing: isSyncingTelegram,
+    scanningBot: isScanningBot,
+    scanningChannel: isScanningChannel,
+    enriching: isEnrichingMetadata,
+  };
+
+  useEffect(() => {
+    const token = telegramConfig.token?.trim();
+    const enabled = telegramConfig.autoSyncEnabled !== false;
+    if (!token || !enabled) return;
+
+    const runSilentAutoSync = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const f = autoSyncFlagsRef.current;
+      if (autoPollBusyRef.current || f.syncing || f.scanningBot || f.scanningChannel) return;
+
+      autoPollBusyRef.current = true;
+      try {
+        const cfg = telegramConfigRef.current;
+        if (!cfg.token?.trim()) return;
+        const currentTracks = telegramTracksRef.current;
+        const res = await syncTelegramBotAudio(cfg, currentTracks);
+
+        const nextCfg: TelegramBotConfig = {
+          ...cfg,
+          userChatId: res.userChatId || cfg.userChatId,
+          userChatLabel: res.userChatLabel || cfg.userChatLabel,
+          lastUpdateId: res.lastUpdateId || cfg.lastUpdateId,
+          detectedChannels: res.detectedChannels,
+          lastSyncedAt: Date.now(),
+        };
+
+        if (
+          res.addedCount > 0 ||
+          res.userChatId !== cfg.userChatId ||
+          res.lastUpdateId !== cfg.lastUpdateId
+        ) {
+          saveTelegramConfig(nextCfg);
+          setTelegramConfig(nextCfg);
+        }
+
+        if (res.addedCount > 0) {
+          setTelegramTracks(res.tracks);
+
+          // Push immediately to Supabase shared catalog so every device & brother gets them right away
+          if (cloudUserIdRef.current) {
+            pushSharedTracks(cloudUserIdRef.current, res.tracks).catch(() => {});
+          }
+
+          showToast(
+            res.addedCount >= 100
+              ? `Synchro auto : +${res.addedCount} nouveaux morceaux ajoutés et synchronisés !`
+              : `Synchro auto : +${res.addedCount} nouveau${res.addedCount > 1 ? 'x' : ''} morceau${res.addedCount > 1 ? 'x' : ''} ajouté${res.addedCount > 1 ? 's' : ''}`
+          );
+
+          // Auto-classify newly arrived tracks with real albums & HD covers
+          if (nextCfg.autoEnrichArtwork && !autoSyncFlagsRef.current.enriching) {
+            setIsEnrichingMetadata(true);
+            setEnrichProgress({ current: 0, total: res.addedCount, matched: 0 });
+            enrichTelegramTracksMetadata(
+              res.tracks,
+              false,
+              (cur, tot, matched) => setEnrichProgress({ current: cur, total: tot, matched }),
+              (liveSnapshot) => setTelegramTracks(liveSnapshot)
+            )
+              .then((enriched) => {
+                setTelegramTracks(enriched.tracks);
+                if (cloudUserIdRef.current) {
+                  pushSharedTracks(cloudUserIdRef.current, enriched.tracks).catch(() => {});
+                }
+              })
+              .finally(() => {
+                setIsEnrichingMetadata(false);
+                setEnrichProgress(null);
+              });
+          }
+        }
+      } catch {
+        // silent background check; manual sync surfaces errors explicitly
+      } finally {
+        autoPollBusyRef.current = false;
+      }
+    };
+
+    const startupTimer = window.setTimeout(runSilentAutoSync, 6_000);
+    const interval = window.setInterval(runSilentAutoSync, 25_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        runSilentAutoSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      window.clearTimeout(startupTimer);
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [telegramConfig.token, telegramConfig.autoSyncEnabled, showToast]);
 
   const scanTelegramChannel = useCallback(
     async (channelRef: string, fromId: number, toId: number) => {

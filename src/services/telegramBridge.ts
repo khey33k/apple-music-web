@@ -494,6 +494,8 @@ export async function scanBotPrivateChatMissingTracks(
     signal?: AbortSignal;
     onProgress?: (p: BotScanProgress) => void;
     onBatchUpdate?: (tracks: Track[]) => void;
+    milestoneEvery?: number;
+    onMilestone?: (tracks: Track[], addedSoFar: number) => void;
   }
 ): Promise<{
   tracks: Track[];
@@ -566,6 +568,8 @@ export async function scanBotPrivateChatMissingTracks(
   let alreadyInApp = 0;
   let skippedTooLarge = 0;
   let unsavedNew = 0;
+  const milestoneStep = options?.milestoneEvery || 100;
+  let nextMilestone = milestoneStep;
 
   const emitProgress = () => {
     options?.onProgress?.({
@@ -658,6 +662,17 @@ export async function scanBotPrivateChatMissingTracks(
       const snapshot = Array.from(byId.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
       saveTelegramTracks(snapshot);
       options?.onBatchUpdate?.(snapshot);
+    }
+
+    // Every 100 newly discovered tracks, fire a cloud & enrichment milestone checkpoint!
+    if (addedCount >= nextMilestone) {
+      while (addedCount >= nextMilestone) {
+        nextMilestone += milestoneStep;
+      }
+      const snapshot = Array.from(byId.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+      saveTelegramTracks(snapshot);
+      options?.onBatchUpdate?.(snapshot);
+      options?.onMilestone?.(snapshot, addedCount);
     }
 
     // Gentle pacing (~15-18 msgs/sec) to avoid Telegram flood limits
