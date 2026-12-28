@@ -1,8 +1,7 @@
 import type { ListeningStats, Playlist, TelegramBotConfig, Track } from '../types/music';
 import { supabase } from './supabaseClient';
 
-interface CloudTrackRow {
-  user_id: string;
+interface SharedTrackRow {
   track_id: string;
   title: string;
   artist: string;
@@ -17,6 +16,7 @@ interface CloudTrackRow {
   track_number: number | null;
   explicit: boolean;
   added_at: number;
+  added_by?: string | null;
 }
 
 interface CloudPlaylistRow {
@@ -30,25 +30,34 @@ interface CloudPlaylistRow {
   created_at: number;
 }
 
-interface CloudStateRow {
+interface CloudPersonalStateRow {
   user_id: string;
   favorite_ids: string[];
   listening_stats: ListeningStats | null;
-  telegram_config: Partial<TelegramBotConfig> | null;
   updated_at?: string;
 }
 
-export interface CloudLibrarySnapshot {
-  tracks: Track[];
-  playlists: Playlist[];
-  favoriteIds: string[];
-  listeningStats: ListeningStats | null;
-  telegramConfig: Partial<TelegramBotConfig> | null;
+interface SharedConfigRow {
+  id: number;
+  telegram_config: Partial<TelegramBotConfig> | null;
+  updated_by?: string | null;
 }
 
-function trackToRow(userId: string, t: Track): CloudTrackRow {
+export interface CloudLibrarySnapshot {
+  /** Shared across all authenticated accounts */
+  tracks: Track[];
+  /** Shared streaming bot config across all authenticated accounts */
+  telegramConfig: Partial<TelegramBotConfig> | null;
+  /** Strictly personal per user account */
+  playlists: Playlist[];
+  /** Strictly personal per user account */
+  favoriteIds: string[];
+  /** Strictly personal per user account */
+  listeningStats: ListeningStats | null;
+}
+
+function trackToSharedRow(userId: string, t: Track): SharedTrackRow {
   return {
-    user_id: userId,
     track_id: t.id,
     title: t.title || 'Sans titre',
     artist: t.artist || 'Artiste inconnu',
@@ -63,10 +72,11 @@ function trackToRow(userId: string, t: Track): CloudTrackRow {
     track_number: typeof t.trackNumber === 'number' ? t.trackNumber : null,
     explicit: Boolean(t.explicit),
     added_at: t.addedAt || Date.now(),
+    added_by: userId,
   };
 }
 
-function rowToTrack(r: CloudTrackRow): Track {
+function rowToTrack(r: SharedTrackRow): Track {
   return {
     id: r.track_id,
     title: r.title,
@@ -111,69 +121,91 @@ function rowToPlaylist(r: CloudPlaylistRow): Playlist {
 }
 
 export async function fetchCloudLibrary(userId: string): Promise<CloudLibrarySnapshot> {
-  // Paginate user_tracks in batches of 1000 so libraries > 1000 songs load completely
-  const allTrackRows: CloudTrackRow[] = [];
+  // 1. Fetch SHARED catalog of tracks (paginated in batches of 1000)
+  const allTrackRows: SharedTrackRow[] = [];
   const pageSize = 1000;
   for (let from = 0; from < 10000; from += pageSize) {
     const { data, error } = await supabase
-      .from('user_tracks')
+      .from('shared_tracks')
       .select('*')
-      .eq('user_id', userId)
       .order('added_at', { ascending: false })
       .range(from, from + pageSize - 1);
 
     if (error) throw new Error(error.message);
-    const batch = (data || []) as CloudTrackRow[];
+    const batch = (data || []) as SharedTrackRow[];
     allTrackRows.push(...batch);
     if (batch.length < pageSize) break;
   }
 
-  const [{ data: playlistRows, error: plErr }, { data: stateRow, error: stateErr }] =
-    await Promise.all([
-      supabase
-        .from('user_playlists')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false }),
-      supabase.from('user_library_state').select('*').eq('user_id', userId).maybeSingle(),
-    ]);
+  // 2. Fetch SHARED config + PERSONAL playlists + PERSONAL likes/Replay in parallel
+  const [
+    { data: sharedCfgRow, error: cfgErr },
+    { data: playlistRows, error: plErr },
+    { data: personalRow, error: stateErr },
+  ] = await Promise.all([
+    supabase.from('shared_catalog_config').select('*').eq('id', 1).maybeSingle(),
+    supabase
+      .from('user_playlists')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    supabase.from('user_library_state').select('*').eq('user_id', userId).maybeSingle(),
+  ]);
 
+  if (cfgErr) throw new Error(cfgErr.message);
   if (plErr) throw new Error(plErr.message);
   if (stateErr) throw new Error(stateErr.message);
 
-  const state = stateRow as CloudStateRow | null;
+  const personal = personalRow as CloudPersonalStateRow | null;
+  const sharedCfg = sharedCfgRow as SharedConfigRow | null;
+
   return {
     tracks: allTrackRows.map(rowToTrack),
+    telegramConfig: sharedCfg?.telegram_config || null,
     playlists: ((playlistRows || []) as CloudPlaylistRow[]).map(rowToPlaylist),
-    favoriteIds: Array.isArray(state?.favorite_ids) ? state.favorite_ids : [],
-    listeningStats: state?.listening_stats || null,
-    telegramConfig: state?.telegram_config || null,
+    favoriteIds: Array.isArray(personal?.favorite_ids) ? personal.favorite_ids : [],
+    listeningStats: personal?.listening_stats || null,
   };
 }
 
-export async function pushCloudTracks(userId: string, tracks: Track[]): Promise<void> {
-  // Sync Telegram tracks (streamable from any device!)
+/** Upsert tracks into the SHARED catalog visible to all signed-in accounts */
+export async function pushSharedTracks(userId: string, tracks: Track[]): Promise<void> {
   const syncable = tracks.filter((t) => t.source === 'telegram' && t.telegramFileId);
   const chunkSize = 150;
   for (let i = 0; i < syncable.length; i += chunkSize) {
-    const chunk = syncable.slice(i, i + chunkSize).map((t) => trackToRow(userId, t));
+    const chunk = syncable.slice(i, i + chunkSize).map((t) => trackToSharedRow(userId, t));
     const { error } = await supabase
-      .from('user_tracks')
-      .upsert(chunk, { onConflict: 'user_id,track_id' });
+      .from('shared_tracks')
+      .upsert(chunk, { onConflict: 'track_id' });
     if (error) throw new Error(error.message);
   }
 }
 
-export async function deleteCloudTrack(userId: string, trackId: string): Promise<void> {
-  const { error } = await supabase
-    .from('user_tracks')
-    .delete()
-    .eq('user_id', userId)
-    .eq('track_id', trackId);
+export async function deleteSharedTrack(trackId: string): Promise<void> {
+  const { error } = await supabase.from('shared_tracks').delete().eq('track_id', trackId);
   if (error) throw new Error(error.message);
 }
 
-export async function pushCloudPlaylists(userId: string, playlists: Playlist[]): Promise<void> {
+/** Upsert the SHARED streaming bot config (singleton row id = 1) */
+export async function pushSharedCatalogConfig(
+  userId: string,
+  telegramConfig: TelegramBotConfig
+): Promise<void> {
+  if (!telegramConfig.token) return;
+  const { error } = await supabase.from('shared_catalog_config').upsert(
+    {
+      id: 1,
+      telegram_config: telegramConfig,
+      updated_by: userId,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (error) throw new Error(error.message);
+}
+
+/** Upsert PERSONAL playlists (strictly isolated to user_id via RLS) */
+export async function pushPersonalPlaylists(userId: string, playlists: Playlist[]): Promise<void> {
   if (playlists.length > 0) {
     const rows = playlists.map((p) => playlistToRow(userId, p));
     const { error } = await supabase
@@ -183,7 +215,7 @@ export async function pushCloudPlaylists(userId: string, playlists: Playlist[]):
   }
 }
 
-export async function deleteCloudPlaylist(userId: string, playlistId: string): Promise<void> {
+export async function deletePersonalPlaylist(userId: string, playlistId: string): Promise<void> {
   const { error } = await supabase
     .from('user_playlists')
     .delete()
@@ -192,12 +224,12 @@ export async function deleteCloudPlaylist(userId: string, playlistId: string): P
   if (error) throw new Error(error.message);
 }
 
-export async function pushCloudLibraryState(
+/** Upsert PERSONAL likes & Replay listening stats (strictly isolated to user_id via RLS) */
+export async function pushPersonalLibraryState(
   userId: string,
   payload: {
     favoriteIds: string[];
     listeningStats: ListeningStats;
-    telegramConfig: TelegramBotConfig;
   }
 ): Promise<void> {
   const { error } = await supabase.from('user_library_state').upsert(
@@ -205,7 +237,6 @@ export async function pushCloudLibraryState(
       user_id: userId,
       favorite_ids: payload.favoriteIds,
       listening_stats: payload.listeningStats,
-      telegram_config: payload.telegramConfig,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id' }

@@ -107,9 +107,9 @@ export function CloudSyncModal() {
               </div>
 
               <p className="text-[12.5px] text-[var(--am-text-secondary)] leading-relaxed">
-                Connecte-toi avec le <strong>même compte</strong> sur ton iPhone, ton Mac ou chez
-                ton frère pour retrouver automatiquement toute la bibliothèque, les playlists et les
-                favoris en temps réel.
+                Les <strong>morceaux sont partagés automatiquement</strong> entre tous les comptes
+                de l’app, tandis que <strong>tes playlists, tes likes et ton Replay</strong> restent
+                100 % personnels à ton compte.
               </p>
 
               {cloudSyncError && (
@@ -147,8 +147,9 @@ export function CloudSyncModal() {
               <div className="flex items-start gap-3 rounded-2xl p-3.5 bg-[var(--am-bg-subtle)] border border-[var(--am-border)]">
                 <CloudOff className="w-5 h-5 text-[var(--am-text-tertiary)] shrink-0 mt-0.5" />
                 <p className="text-[12.5px] text-[var(--am-text-secondary)] leading-relaxed">
-                  Crée un compte gratuit ou connecte-toi pour synchroniser tes morceaux, playlists,
-                  favoris et réglages sur tous tes appareils — sans fichier <code>.json</code>.
+                  Crée ton propre compte pour accéder au <strong>catalogue commun</strong> tout en
+                  gardant <strong>tes propres playlists, favoris et Replay</strong> synchronisés sur
+                  tes appareils.
                 </p>
               </div>
 

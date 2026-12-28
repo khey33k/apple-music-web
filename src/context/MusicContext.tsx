@@ -55,12 +55,13 @@ import {
 import { PLAYLIST_GRADIENTS } from '../utils/format';
 import { supabase } from '../services/supabaseClient';
 import {
-  deleteCloudPlaylist,
-  deleteCloudTrack,
+  deletePersonalPlaylist,
+  deleteSharedTrack,
   fetchCloudLibrary,
-  pushCloudLibraryState,
-  pushCloudPlaylists,
-  pushCloudTracks,
+  pushPersonalLibraryState,
+  pushPersonalPlaylists,
+  pushSharedCatalogConfig,
+  pushSharedTracks,
 } from '../services/cloudSync';
 
 const FAVORITES_KEY = 'am_favorites_v1';
@@ -534,7 +535,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       if (cloudUserIdRef.current) {
-        deleteCloudTrack(cloudUserIdRef.current, trackId).catch(() => {});
+        deleteSharedTrack(trackId).catch(() => {});
       }
       showToast('Morceau retiré de la bibliothèque');
     },
@@ -752,7 +753,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     (playlistId: string) => {
       setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
       if (cloudUserIdRef.current) {
-        deleteCloudPlaylist(cloudUserIdRef.current, playlistId).catch(() => {});
+        deletePersonalPlaylist(cloudUserIdRef.current, playlistId).catch(() => {});
       }
       if (nav.section === 'playlist' && nav.playlistId === playlistId) {
         navigate({ section: 'home' });
@@ -1131,7 +1132,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       try {
         const cloud = await fetchCloudLibrary(userId);
 
-        // 1. Merge Tracks (union by id; prefer non-generic album/artist metadata)
+        const LAST_CLOUD_UID_KEY = 'am_last_cloud_uid_v1';
+        const prevUid = localStorage.getItem(LAST_CLOUD_UID_KEY);
+        const isSwitchingDifferentUser = Boolean(prevUid && prevUid !== userId);
+        localStorage.setItem(LAST_CLOUD_UID_KEY, userId);
+
+        // 1. Merge SHARED Tracks (union by id; prefer non-generic album/artist metadata)
         const trackMap = new Map<string, Track>();
         for (const t of cloud.tracks) {
           trackMap.set(t.id, t);
@@ -1152,85 +1158,102 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
         );
 
-        // 2. Merge Playlists (union by id + merge trackIds)
-        const plMap = new Map<string, Playlist>();
-        for (const p of cloud.playlists) {
-          plMap.set(p.id, p);
-        }
-        for (const lp of playlistsRef.current) {
-          const existing = plMap.get(lp.id);
-          if (!existing) {
-            // Skip empty default playlist if cloud already has playlists
-            if (lp.id === 'pl-favorites-mix' && lp.trackIds.length === 0 && cloud.playlists.length > 0) {
-              continue;
-            }
-            plMap.set(lp.id, lp);
-          } else {
-            const mergedIds = Array.from(new Set([...existing.trackIds, ...lp.trackIds]));
-            plMap.set(lp.id, { ...existing, trackIds: mergedIds });
+        // 2. PERSONAL Playlists (never mix Account A's playlists into Account B!)
+        let mergedPlaylists: Playlist[];
+        if (isSwitchingDifferentUser) {
+          mergedPlaylists = cloud.playlists;
+        } else {
+          const plMap = new Map<string, Playlist>();
+          for (const p of cloud.playlists) {
+            plMap.set(p.id, p);
           }
+          for (const lp of playlistsRef.current) {
+            const existing = plMap.get(lp.id);
+            if (!existing) {
+              if (lp.id === 'pl-favorites-mix' && lp.trackIds.length === 0 && cloud.playlists.length > 0) {
+                continue;
+              }
+              plMap.set(lp.id, lp);
+            } else {
+              const mergedIds = Array.from(new Set([...existing.trackIds, ...lp.trackIds]));
+              plMap.set(lp.id, { ...existing, trackIds: mergedIds });
+            }
+          }
+          mergedPlaylists = Array.from(plMap.values());
         }
-        const mergedPlaylists = Array.from(plMap.values());
 
-        // 3. Merge Favorites (union)
-        const mergedFavs = Array.from(
-          new Set([...cloud.favoriteIds, ...favoriteIdsArrRef.current])
-        );
+        // 3. PERSONAL Favorites (strictly per user account!)
+        const mergedFavs = isSwitchingDifferentUser
+          ? cloud.favoriteIds
+          : Array.from(new Set([...cloud.favoriteIds, ...favoriteIdsArrRef.current]));
 
-        // 4. Merge Listening Stats (max counters)
-        const localStats = listeningStatsRef.current;
+        // 4. PERSONAL Listening Stats / Replay (strictly per user account!)
         const cStats = cloud.listeningStats;
-        const mergedTrackPlays: Record<string, number> = { ...(cStats?.trackPlays || {}) };
-        for (const [k, v] of Object.entries(localStats.trackPlays || {})) {
-          mergedTrackPlays[k] = Math.max(mergedTrackPlays[k] || 0, v);
+        let mergedStats: ListeningStats;
+        if (isSwitchingDifferentUser) {
+          mergedStats = cStats || {
+            totalSeconds: 0,
+            totalPlays: 0,
+            trackPlays: {},
+            artistPlays: {},
+          };
+        } else {
+          const localStats = listeningStatsRef.current;
+          const mergedTrackPlays: Record<string, number> = { ...(cStats?.trackPlays || {}) };
+          for (const [k, v] of Object.entries(localStats.trackPlays || {})) {
+            mergedTrackPlays[k] = Math.max(mergedTrackPlays[k] || 0, v);
+          }
+          const mergedArtistPlays: Record<string, number> = { ...(cStats?.artistPlays || {}) };
+          for (const [k, v] of Object.entries(localStats.artistPlays || {})) {
+            mergedArtistPlays[k] = Math.max(mergedArtistPlays[k] || 0, v);
+          }
+          mergedStats = {
+            totalSeconds: Math.max(cStats?.totalSeconds || 0, localStats.totalSeconds || 0),
+            totalPlays: Math.max(cStats?.totalPlays || 0, localStats.totalPlays || 0),
+            trackPlays: mergedTrackPlays,
+            artistPlays: mergedArtistPlays,
+          };
         }
-        const mergedArtistPlays: Record<string, number> = { ...(cStats?.artistPlays || {}) };
-        for (const [k, v] of Object.entries(localStats.artistPlays || {})) {
-          mergedArtistPlays[k] = Math.max(mergedArtistPlays[k] || 0, v);
-        }
-        const mergedStats: ListeningStats = {
-          totalSeconds: Math.max(cStats?.totalSeconds || 0, localStats.totalSeconds || 0),
-          totalPlays: Math.max(cStats?.totalPlays || 0, localStats.totalPlays || 0),
-          trackPlays: mergedTrackPlays,
-          artistPlays: mergedArtistPlays,
-        };
 
-        // 5. Merge Telegram Config (preserve active token from either local or cloud)
+        // 5. SHARED Streaming Bot Config (so every account can play the shared catalog immediately)
         const localCfg = telegramConfigRef.current;
         const cloudCfg = cloud.telegramConfig || {};
         const mergedCfg: TelegramBotConfig = {
           ...localCfg,
           ...cloudCfg,
-          token: localCfg.token || cloudCfg.token || '',
-          botUsername: localCfg.botUsername || cloudCfg.botUsername,
-          botName: localCfg.botName || cloudCfg.botName,
-          userChatId: localCfg.userChatId || cloudCfg.userChatId,
-          userChatLabel: localCfg.userChatLabel || cloudCfg.userChatLabel,
+          token: cloudCfg.token || localCfg.token || '',
+          botUsername: cloudCfg.botUsername || localCfg.botUsername,
+          botName: cloudCfg.botName || localCfg.botName,
+          userChatId: cloudCfg.userChatId || localCfg.userChatId,
+          userChatLabel: cloudCfg.userChatLabel || localCfg.userChatLabel,
           lastUpdateId: Math.max(localCfg.lastUpdateId || 0, cloudCfg.lastUpdateId || 0) || undefined,
           detectedChannels:
-            (localCfg.detectedChannels?.length || 0) >= (cloudCfg.detectedChannels?.length || 0)
-              ? localCfg.detectedChannels
-              : cloudCfg.detectedChannels,
+            (cloudCfg.detectedChannels?.length || 0) >= (localCfg.detectedChannels?.length || 0)
+              ? cloudCfg.detectedChannels
+              : localCfg.detectedChannels,
           autoEnrichArtwork: localCfg.autoEnrichArtwork ?? true,
         };
 
-        // Apply merged state locally
+        // Apply locally
         saveTelegramTracks(mergedTracks);
         setTelegramTracks(mergedTracks);
-        if (mergedPlaylists.length > 0) setPlaylists(mergedPlaylists);
+        setPlaylists(mergedPlaylists);
         setFavoriteIdsArr(mergedFavs);
         setListeningStats(mergedStats);
+        if (isSwitchingDifferentUser) {
+          setRecentlyPlayed([]);
+        }
         saveTelegramConfig(mergedCfg);
         setTelegramConfig(mergedCfg);
 
-        // Push merged state back up to Supabase so cloud has everything
+        // Push shared catalog + personal playlists/likes/Replay up to Supabase
         await Promise.all([
-          pushCloudTracks(userId, mergedTracks),
-          pushCloudPlaylists(userId, mergedPlaylists),
-          pushCloudLibraryState(userId, {
+          pushSharedTracks(userId, mergedTracks),
+          pushSharedCatalogConfig(userId, mergedCfg),
+          pushPersonalPlaylists(userId, mergedPlaylists),
+          pushPersonalLibraryState(userId, {
             favoriteIds: mergedFavs,
             listeningStats: mergedStats,
-            telegramConfig: mergedCfg,
           }),
         ]);
 
@@ -1292,12 +1315,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setTimeout(() => {
       if (isPullingCloudRef.current || !cloudUserIdRef.current) return;
       Promise.all([
-        pushCloudTracks(uid, telegramTracks),
-        pushCloudPlaylists(uid, playlists),
-        pushCloudLibraryState(uid, {
+        pushSharedTracks(uid, telegramTracks),
+        pushSharedCatalogConfig(uid, telegramConfig),
+        pushPersonalPlaylists(uid, playlists),
+        pushPersonalLibraryState(uid, {
           favoriteIds: favoriteIdsArr,
           listeningStats,
-          telegramConfig,
         }),
       ])
         .then(() => {
