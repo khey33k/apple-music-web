@@ -426,7 +426,8 @@ export async function syncTelegramBotAudio(
 }
 
 /**
- * Helper: forwardMessage with up to 4 automatic retries on Telegram 429 rate-limit.
+ * Helper: forwardMessage with up to 4 automatic retries on Telegram 429 rate-limit
+ * AND transient Safari/WebKit network errors ("Load failed" / "Failed to fetch").
  */
 async function forwardMessageWithRetry(
   token: string,
@@ -444,33 +445,39 @@ async function forwardMessageWithRetry(
   for (let attempt = 0; attempt < 4; attempt++) {
     if (signal?.aborted) return { ok: false, description: 'aborted' };
 
-    const res = await callTelegramDirect<{
-      ok: boolean;
-      error_code?: number;
-      description?: string;
-      parameters?: { retry_after?: number };
-      result?: TelegramMessage;
-    }>(
-      token,
-      'forwardMessage',
-      {
-        chat_id: targetChatId,
-        from_chat_id: fromChatId,
-        message_id: messageId,
-        disable_notification: true,
-      },
-      'POST'
-    );
+    try {
+      const res = await callTelegramDirect<{
+        ok: boolean;
+        error_code?: number;
+        description?: string;
+        parameters?: { retry_after?: number };
+        result?: TelegramMessage;
+      }>(
+        token,
+        'forwardMessage',
+        {
+          chat_id: targetChatId,
+          from_chat_id: fromChatId,
+          message_id: messageId,
+          disable_notification: true,
+        },
+        'POST'
+      );
 
-    if (res.ok || res.error_code !== 429) {
-      return res;
+      if (res.ok || res.error_code !== 429) {
+        return res;
+      }
+
+      const waitMs = Math.min(res.parameters?.retry_after || 2, 12) * 1000 + 300;
+      await new Promise((r) => setTimeout(r, waitMs));
+    } catch {
+      // Transient Safari "Load failed" / connection reset -> back off and retry cleanly
+      const waitMs = 700 * (attempt + 1);
+      await new Promise((r) => setTimeout(r, waitMs));
     }
-
-    const waitMs = Math.min(res.parameters?.retry_after || 2, 12) * 1000 + 250;
-    await new Promise((r) => setTimeout(r, waitMs));
   }
 
-  return { ok: false, error_code: 429, description: 'Rate limit exceeded' };
+  return { ok: false, error_code: 429, description: 'Temporary network/rate-limit error' };
 }
 
 export interface BotScanProgress {
@@ -514,22 +521,37 @@ export async function scanBotPrivateChatMissingTracks(
     );
   }
 
-  // Step 1: Probe the exact highest message_id in the private bot chat silently
-  const probeRes = await callTelegramDirect<{
+  // Step 1: Probe the exact highest message_id in the private bot chat silently (with retry)
+  let probeRes: {
     ok: boolean;
     result?: TelegramMessage;
     description?: string;
-  }>(
-    token,
-    'sendMessage',
-    {
-      chat_id: userChatId,
-      text: '🔍 Scan en cours…',
-      disable_notification: true,
-    },
-    'POST'
-  );
+  } | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      probeRes = await callTelegramDirect<{
+        ok: boolean;
+        result?: TelegramMessage;
+        description?: string;
+      }>(
+        token,
+        'sendMessage',
+        {
+          chat_id: userChatId,
+          text: '🔍 Scan en cours…',
+          disable_notification: true,
+        },
+        'POST'
+      );
+      if (probeRes.ok) break;
+    } catch {
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    }
+  }
 
+  if (!probeRes) {
+    throw new Error('Connexion réseau interrompue vers Telegram (réessayez dans quelques secondes).');
+  }
   if (!probeRes.ok || !probeRes.result?.message_id) {
     throw new Error(formatTelegramError(probeRes.description));
   }
@@ -582,8 +604,7 @@ export async function scanBotPrivateChatMissingTracks(
   };
   emitProgress();
 
-  // Process message IDs newest -> oldest in gentle parallel batches of 3
-  const CONCURRENCY = 3;
+  const CONCURRENCY = 2;
   for (let cursor = latestMsgId; cursor >= 1; cursor -= CONCURRENCY) {
     if (options?.signal?.aborted) break;
 
@@ -675,8 +696,8 @@ export async function scanBotPrivateChatMissingTracks(
       options?.onMilestone?.(snapshot, addedCount);
     }
 
-    // Gentle pacing (~15-18 msgs/sec) to avoid Telegram flood limits
-    await new Promise((r) => setTimeout(r, 150));
+    // Gentle pacing (~10 msgs/sec) to keep Safari HTTP/2 & Telegram rate limits rock-solid
+    await new Promise((r) => setTimeout(r, 200));
   }
 
   const merged = Array.from(byId.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
