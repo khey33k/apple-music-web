@@ -38,9 +38,8 @@ interface CloudPersonalStateRow {
 }
 
 interface SharedConfigRow {
-  id: number;
+  user_id: string;
   telegram_config: Partial<TelegramBotConfig> | null;
-  updated_by?: string | null;
 }
 
 export interface CloudLibrarySnapshot {
@@ -92,6 +91,7 @@ function rowToTrack(r: SharedTrackRow): Track {
     trackNumber: r.track_number ?? undefined,
     explicit: Boolean(r.explicit),
     addedAt: Number(r.added_at) || Date.now(),
+    addedBy: r.added_by || undefined,
   };
 }
 
@@ -143,7 +143,7 @@ export async function fetchCloudLibrary(userId: string): Promise<CloudLibrarySna
     { data: playlistRows, error: plErr },
     { data: personalRow, error: stateErr },
   ] = await Promise.all([
-    supabase.from('shared_catalog_config').select('*').eq('id', 1).maybeSingle(),
+    supabase.from('user_catalog_config').select('*').eq('user_id', userId).maybeSingle(),
     supabase
       .from('user_playlists')
       .select('*')
@@ -168,12 +168,22 @@ export async function fetchCloudLibrary(userId: string): Promise<CloudLibrarySna
   };
 }
 
-/** Upsert tracks into the SHARED catalog visible to all signed-in accounts */
+/** Upsert tracks into the SHARED catalog (only inserting new tracks or updating tracks owned by userId) */
 export async function pushSharedTracks(userId: string, tracks: Track[]): Promise<void> {
   const syncable = tracks.filter((t) => t.source === 'telegram' && t.telegramFileId);
   const chunkSize = 150;
   for (let i = 0; i < syncable.length; i += chunkSize) {
-    const chunk = syncable.slice(i, i + chunkSize).map((t) => trackToSharedRow(userId, t));
+    const candidates = syncable.slice(i, i + chunkSize);
+    const { data: existing, error: readError } = await supabase
+      .from('shared_tracks')
+      .select('track_id,added_by')
+      .in('track_id', candidates.map((t) => t.id));
+    if (readError) throw new Error(readError.message);
+    const owners = new Map((existing || []).map((row: { track_id: string; added_by: string | null }) => [row.track_id, row.added_by]));
+    const chunk = candidates
+      .filter((t) => !owners.has(t.id) || owners.get(t.id) === userId)
+      .map((t) => trackToSharedRow(userId, t));
+    if (!chunk.length) continue;
     const { error } = await supabase
       .from('shared_tracks')
       .upsert(chunk, { onConflict: 'track_id' });
@@ -186,20 +196,19 @@ export async function deleteSharedTrack(trackId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-/** Upsert the SHARED streaming bot config (singleton row id = 1) */
+/** Upsert strictly private per-user streaming bot config (isolated via RLS to user_id) */
 export async function pushSharedCatalogConfig(
   userId: string,
   telegramConfig: TelegramBotConfig
 ): Promise<void> {
   if (!telegramConfig.token) return;
-  const { error } = await supabase.from('shared_catalog_config').upsert(
+  const { error } = await supabase.from('user_catalog_config').upsert(
     {
-      id: 1,
+      user_id: userId,
       telegram_config: telegramConfig,
-      updated_by: userId,
       updated_at: new Date().toISOString(),
     },
-    { onConflict: 'id' }
+    { onConflict: 'user_id' }
   );
   if (error) throw new Error(error.message);
 }

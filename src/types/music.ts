@@ -16,6 +16,8 @@ export interface Track {
   artistId?: string;
   trackNumber?: number;
   addedAt?: number;
+  /** Cloud owner user_id for shared catalog tracks */
+  addedBy?: string;
   /** For local IndexedDB tracks */
   localFileId?: string;
   /** For Telegram Bot tracks */

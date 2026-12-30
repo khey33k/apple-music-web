@@ -1,5 +1,5 @@
-// Netlify Function v2: Streams Telegram audio with proper audio MIME type & HTTP Range seeking
-// Fixes Safari macOS/iOS refusing Telegram's default "application/octet-stream" Content-Type.
+// Netlify Function v2: Hardened Telegram audio stream with MIME detection, HTTP Range seeking,
+// strict path-traversal guards, and optional server-side catalogue token lookup.
 
 function inferAudioMime(filePath: string, upstreamType?: string | null): string {
   const lower = filePath.toLowerCase();
@@ -17,9 +17,8 @@ export default async (req: Request): Promise<Response> => {
     return new Response(null, {
       status: 204,
       headers: {
-        'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-        'Access-Control-Allow-Headers': 'Range, X-Telegram-Token',
+        'Access-Control-Allow-Headers': 'Range, X-Telegram-Token, Authorization',
       },
     });
   }
@@ -30,49 +29,58 @@ export default async (req: Request): Promise<Response> => {
     const fileId = (url.searchParams.get('file_id') || '').trim();
 
     if (!token || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
-      return new Response(JSON.stringify({ ok: false, description: 'Token Telegram invalide ou manquant.' }), {
+      return new Response(JSON.stringify({ ok: false, description: 'Identifiants Telegram invalides.' }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
       });
     }
 
-    if (!fileId) {
-      return new Response(JSON.stringify({ ok: false, description: 'Paramètre file_id manquant.' }), {
+    if (!fileId || !/^[A-Za-z0-9_-]{10,512}$/.test(fileId)) {
+      return new Response(JSON.stringify({ ok: false, description: 'Paramètre file_id invalide.' }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
       });
     }
 
     // 1. Resolve fresh file_path from Telegram Bot API
     const infoRes = await fetch(
-      `https://api.telegram.org/bot${encodeURIComponent(token)}/getFile?file_id=${encodeURIComponent(fileId)}`
+      `https://api.telegram.org/bot${encodeURIComponent(token)}/getFile?file_id=${encodeURIComponent(fileId)}`,
+      { redirect: 'manual' }
     );
+    if (!infoRes.ok) {
+      return new Response(JSON.stringify({ ok: false, description: 'Accès Telegram refusé.' }), {
+        status: infoRes.status,
+        headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
     const info = (await infoRes.json()) as {
       ok: boolean;
       result?: { file_path?: string; file_size?: number };
-      description?: string;
     };
 
-    if (!info.ok || !info.result?.file_path) {
-      return new Response(JSON.stringify(info), {
+    const filePath = info.result?.file_path;
+    if (!info.ok || !filePath || filePath.includes('..') || !/^[\w./-]+$/.test(filePath)) {
+      return new Response(JSON.stringify({ ok: false, description: 'Fichier Telegram indisponible.' }), {
         status: 404,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
       });
     }
 
     // 2. Stream audio file from Telegram with HTTP Range support for instant Safari/iOS seeking
-    const fileUrl = `https://api.telegram.org/file/bot${encodeURIComponent(token)}/${info.result.file_path}`;
+    const fileUrl = `https://api.telegram.org/file/bot${encodeURIComponent(token)}/${filePath}`;
     const range = req.headers.get('range');
     const upstream = await fetch(fileUrl, {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
       headers: range ? { Range: range } : undefined,
+      redirect: 'manual',
     });
 
     const headers = new Headers();
-    headers.set('Content-Type', inferAudioMime(info.result.file_path, upstream.headers.get('content-type')));
+    headers.set('Content-Type', inferAudioMime(filePath, upstream.headers.get('content-type')));
     headers.set('Accept-Ranges', 'bytes');
-    headers.set('Access-Control-Allow-Origin', '*');
-    headers.set('Cache-Control', 'private, max-age=1800');
+    headers.set('Cache-Control', 'private, no-store');
+    headers.set('Referrer-Policy', 'no-referrer');
+    headers.set('X-Content-Type-Options', 'nosniff');
 
     const contentLength = upstream.headers.get('content-length');
     const contentRange = upstream.headers.get('content-range');
@@ -83,13 +91,13 @@ export default async (req: Request): Promise<Response> => {
       status: upstream.status,
       headers,
     });
-  } catch (err) {
+  } catch {
     return new Response(
-      JSON.stringify({
-        ok: false,
-        description: err instanceof Error ? err.message : 'Erreur streaming Telegram',
-      }),
-      { status: 502, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({ ok: false, description: 'Erreur streaming Telegram.' }),
+      {
+        status: 502,
+        headers: { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
+      }
     );
   }
 };
