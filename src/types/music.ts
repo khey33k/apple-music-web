@@ -39,6 +39,7 @@ export interface Album {
   explicit?: boolean;
   source: TrackSource;
   tracks?: Track[];
+  latestAddedAt?: number;
 }
 
 export interface ArtistSummary {
@@ -109,6 +110,8 @@ export type NavSection =
   | 'albums'
   | 'songs'
   | 'favorites'
+  | 'offline'
+  | 'playlists'
   | 'local'
   | 'telegram'
   | 'server'

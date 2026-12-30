@@ -140,6 +140,8 @@ interface MusicContextValue {
   setMobileDockCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   mobileScrollPastHeader: boolean;
   setMobileScrollPastHeader: React.Dispatch<React.SetStateAction<boolean>>;
+  scrollTopSeq: number;
+  triggerScrollTop: () => void;
 
   // Audio Settings (EQ + Crossfade + AutoMix DJ)
   audioSettings: AudioSettings;
@@ -216,6 +218,7 @@ interface MusicContextValue {
 
   // Playlists
   createPlaylist: (name: string, description?: string, initialTrack?: Track) => Playlist;
+  renamePlaylist: (playlistId: string, newName: string) => void;
   deletePlaylist: (playlistId: string) => void;
   addTrackToPlaylist: (playlistId: string, track: Track) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
@@ -285,6 +288,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileDockCollapsed, setMobileDockCollapsed] = useState(false);
   const [mobileScrollPastHeader, setMobileScrollPastHeader] = useState(false);
+  const [scrollTopSeq, setScrollTopSeq] = useState(0);
+  const triggerScrollTop = useCallback(() => setScrollTopSeq((n) => n + 1), []);
 
   const navigate = useCallback((next: NavigationState) => {
     setNavStack((prev) => {
@@ -760,6 +765,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       return pl;
     },
     [ensureTrackSaved, playlists.length, showToast]
+  );
+
+  const renamePlaylist = useCallback(
+    (playlistId: string, newName: string) => {
+      const cleaned = newName.trim();
+      if (!cleaned) return;
+      setPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? { ...pl, name: cleaned } : pl))
+      );
+      showToast(`Playlist renommée en « ${cleaned} »`);
+    },
+    [showToast]
   );
 
   const deletePlaylist = useCallback(
@@ -2803,7 +2820,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         e.preventDefault();
         navigate({ section: 'search' });
         setTimeout(() => {
-          document.getElementById('am-global-search-input')?.focus();
+          const el =
+            document.getElementById('am-search-view-input') ||
+            document.getElementById('am-sidebar-search-input');
+          el?.focus();
         }, 40);
         return;
       }
@@ -2824,11 +2844,20 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       } else if (e.key === 'ArrowLeft' && e.metaKey) {
         e.preventDefault();
         prevTrack();
+      } else if (e.key === 'ArrowRight' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        seekTo(currentTime + 10);
+      } else if (e.key === 'ArrowLeft' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        seekTo(Math.max(0, currentTime - 10));
+      } else if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        toggleMute();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, nowPlayingOpen, togglePlay, nextTrack, prevTrack]);
+  }, [navigate, nowPlayingOpen, togglePlay, nextTrack, prevTrack, seekTo, currentTime, toggleMute]);
 
   const value: MusicContextValue = {
     theme,
@@ -2845,6 +2874,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setMobileDockCollapsed,
     mobileScrollPastHeader,
     setMobileScrollPastHeader,
+    scrollTopSeq,
+    triggerScrollTop,
     isIOS,
     triggerAirPlay,
     currentTrack,
@@ -2936,6 +2967,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     exportLibraryBackup,
     importLibraryBackup,
     createPlaylist,
+    renamePlaylist,
     deletePlaylist,
     addTrackToPlaylist,
     removeTrackFromPlaylist,
