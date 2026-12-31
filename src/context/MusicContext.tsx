@@ -45,6 +45,7 @@ import {
   enrichTelegramTracksMetadata,
   loadTelegramConfig,
   loadTelegramTracks,
+  loadTelegramTracksAsync,
   resolveTelegramDirectUrl,
   saveTelegramConfig,
   saveTelegramTracks,
@@ -262,6 +263,19 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
+function safeSaveLocalStorage(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+  } catch {
+    // Never crash playback or cloud sync if Safari localStorage quota is tight
+  }
+}
+
+function trackSyncSig(t: Track): string {
+  const art = t.artworkUrl && !t.artworkUrl.startsWith('data:image/svg+xml') ? t.artworkUrl : '';
+  return `${t.title}|${t.artist}|${t.album}|${art}|${t.telegramFileId || ''}|${t.releaseYear || ''}|${t.genre || ''}|${t.trackNumber ?? ''}`;
+}
+
 export function MusicProvider({ children }: { children: React.ReactNode }) {
   // Theme
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -276,7 +290,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const barColor = isDark ? '#000000' : '#ffffff';
     document.documentElement.style.backgroundColor = barColor;
     document.body.style.backgroundColor = barColor;
-    localStorage.setItem(THEME_KEY, theme);
+    safeSaveLocalStorage(THEME_KEY, theme);
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
@@ -391,9 +405,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load local tracks from IndexedDB & connected media server on mount
+  // Load local tracks & large Telegram catalog from IndexedDB + connected media server on mount
   useEffect(() => {
     loadLocalTracks().then(setLocalTracks);
+    loadTelegramTracksAsync().then((idbTracks) => {
+      if (idbTracks.length === 0) return;
+      setTelegramTracks((prev) => {
+        const map = new Map<string, Track>();
+        for (const t of idbTracks) map.set(t.id, t);
+        for (const t of prev) map.set(t.id, t);
+        return Array.from(map.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+      });
+    });
     if (mediaServerConfig.connected) {
       loadServerData(mediaServerConfig);
     }
@@ -440,21 +463,21 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     showToast('Bibliothèque du serveur actualisée');
   }, [loadServerData, mediaServerConfig, showToast]);
 
-  // Persist states
+  // Persist states safely (never crash on Safari localStorage quota)
   useEffect(() => {
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteIdsArr));
+    safeSaveLocalStorage(FAVORITES_KEY, favoriteIdsArr);
   }, [favoriteIdsArr]);
 
   useEffect(() => {
-    localStorage.setItem(SAVED_TRACKS_KEY, JSON.stringify(savedTracks));
+    safeSaveLocalStorage(SAVED_TRACKS_KEY, savedTracks);
   }, [savedTracks]);
 
   useEffect(() => {
-    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(playlists));
+    safeSaveLocalStorage(PLAYLISTS_KEY, playlists);
   }, [playlists]);
 
   useEffect(() => {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(recentlyPlayed.slice(0, 30)));
+    safeSaveLocalStorage(RECENT_KEY, recentlyPlayed.slice(0, 30));
   }, [recentlyPlayed]);
 
   const favoriteIds = useMemo(() => new Set(favoriteIdsArr), [favoriteIdsArr]);
@@ -1245,7 +1268,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const downloadingIds = useMemo(() => new Set(downloadingIdsArr), [downloadingIdsArr]);
 
   useEffect(() => {
-    localStorage.setItem(STATS_KEY, JSON.stringify(listeningStats));
+    safeSaveLocalStorage(STATS_KEY, listeningStats);
   }, [listeningStats]);
 
   const updateAudioSettings = useCallback((partial: Partial<AudioSettings>) => {
@@ -1411,6 +1434,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   const cloudUserIdRef = useRef<string | null>(null);
   cloudUserIdRef.current = cloudUser?.id ?? null;
+  const lastSyncedTrackSigRef = useRef<Map<string, string>>(new Map());
   const isPullingCloudRef = useRef(false);
   const initialCloudSyncDoneRef = useRef<string | null>(null);
 
@@ -1439,7 +1463,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         const LAST_CLOUD_UID_KEY = 'am_last_cloud_uid_v1';
         const prevUid = localStorage.getItem(LAST_CLOUD_UID_KEY);
         const isSwitchingDifferentUser = Boolean(prevUid && prevUid !== userId);
-        localStorage.setItem(LAST_CLOUD_UID_KEY, userId);
+        safeSaveLocalStorage(LAST_CLOUD_UID_KEY, userId);
 
         // 1. Merge SHARED Tracks (union by id; prefer non-generic album/artist metadata)
         const trackMap = new Map<string, Track>();
@@ -1538,7 +1562,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           autoEnrichArtwork: localCfg.autoEnrichArtwork ?? true,
         };
 
-        // Apply locally
+        // Track signatures already present in Supabase so we only push NEW or CHANGED tracks (fast even at 5,000+ tracks!)
+        const cloudSigMap = new Map<string, string>();
+        for (const ct of cloud.tracks) {
+          cloudSigMap.set(ct.id, trackSyncSig(ct));
+        }
+
+        // Apply locally (IndexedDB — never hits Safari 5 MB localStorage quota!)
         saveTelegramTracks(mergedTracks);
         setTelegramTracks(mergedTracks);
         setPlaylists(mergedPlaylists);
@@ -1550,9 +1580,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         saveTelegramConfig(mergedCfg);
         setTelegramConfig(mergedCfg);
 
-        // Push shared catalog + personal playlists/likes/Replay up to Supabase
+        const dirtyTracks = mergedTracks.filter((t) => cloudSigMap.get(t.id) !== trackSyncSig(t));
+
+        // Push only delta tracks + personal playlists/likes/Replay up to Supabase
         await Promise.all([
-          pushSharedTracks(userId, mergedTracks),
+          dirtyTracks.length > 0 ? pushSharedTracks(userId, dirtyTracks) : Promise.resolve(),
           pushSharedCatalogConfig(userId, mergedCfg),
           pushPersonalPlaylists(userId, mergedPlaylists),
           pushPersonalLibraryState(userId, {
@@ -1560,6 +1592,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             listeningStats: mergedStats,
           }),
         ]);
+
+        // Record all merged tracks as synced
+        const nextSyncedSigs = new Map<string, string>();
+        for (const mt of mergedTracks) {
+          nextSyncedSigs.set(mt.id, trackSyncSig(mt));
+        }
+        lastSyncedTrackSigRef.current = nextSyncedSigs;
 
         initialCloudSyncDoneRef.current = userId;
         setLastCloudSyncAt(Date.now());
@@ -1618,8 +1657,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
     const timer = window.setTimeout(() => {
       if (isPullingCloudRef.current || !cloudUserIdRef.current) return;
+      const syncedSigs = lastSyncedTrackSigRef.current;
+      const dirtyTracks = telegramTracks.filter((t) => syncedSigs.get(t.id) !== trackSyncSig(t));
       Promise.all([
-        pushSharedTracks(uid, telegramTracks),
+        dirtyTracks.length > 0 ? pushSharedTracks(uid, dirtyTracks) : Promise.resolve(),
         pushSharedCatalogConfig(uid, telegramConfig),
         pushPersonalPlaylists(uid, playlists),
         pushPersonalLibraryState(uid, {
@@ -1628,6 +1669,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         }),
       ])
         .then(() => {
+          for (const dt of dirtyTracks) {
+            syncedSigs.set(dt.id, trackSyncSig(dt));
+          }
           setLastCloudSyncAt(Date.now());
           setCloudSyncError(null);
         })

@@ -57,12 +57,14 @@ export interface CloudLibrarySnapshot {
 }
 
 function trackToSharedRow(userId: string, t: Track): SharedTrackRow {
+  const artwork =
+    t.artworkUrl && !t.artworkUrl.startsWith('data:image/svg+xml') ? t.artworkUrl : '';
   return {
     track_id: t.id,
     title: t.title || 'Sans titre',
     artist: t.artist || 'Artiste inconnu',
     album: t.album || '',
-    artwork_url: t.artworkUrl || '',
+    artwork_url: artwork,
     duration: Math.round(t.duration || 0),
     source: t.source || 'telegram',
     audio_url: t.source === 'telegram' ? '' : t.audioUrl || '',
@@ -125,17 +127,19 @@ export async function fetchCloudLibrary(userId: string): Promise<CloudLibrarySna
   // 1. Fetch SHARED catalog of tracks (paginated in batches of 1000)
   const allTrackRows: SharedTrackRow[] = [];
   const pageSize = 1000;
-  for (let from = 0; from < 10000; from += pageSize) {
+  for (let from = 0; ; ) {
     const { data, error } = await supabase
       .from('shared_tracks')
       .select('*')
       .order('added_at', { ascending: false })
+      .order('track_id')
       .range(from, from + pageSize - 1);
 
     if (error) throw new Error(error.message);
     const batch = (data || []) as SharedTrackRow[];
     allTrackRows.push(...batch);
     if (batch.length < pageSize) break;
+    from += batch.length;
   }
 
   // 2. Fetch SHARED config + PERSONAL playlists + PERSONAL likes/Replay in parallel
